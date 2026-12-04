@@ -5,8 +5,8 @@
   "type": "module",
   "description": "SLOPSHOOTER browser FPS with a Rust/WebAssembly simulation core",
   "scripts": {
-    "wasm:build": "wasm-pack build crates/slop-sim --target bundler --out-dir pkg --out-name slop_sim --release --no-opt",
-    "wasm:dev": "wasm-pack build crates/slop-sim --target bundler --out-dir pkg --out-name slop_sim --dev --no-opt",
+    "wasm:build": "wasm-pack build crates/slop-sim --target web --out-dir pkg --out-name slop_sim --release --no-opt",
+    "wasm:dev": "wasm-pack build crates/slop-sim --target web --out-dir pkg --out-name slop_sim --dev --no-opt",
     "dev": "npm run wasm:dev && vite",
     "build": "npm run wasm:build && vite build",
     "preview": "vite preview",
