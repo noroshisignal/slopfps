@@ -1,87 +1,75 @@
 # SLOPSHOOTER
 
-Browser-based arena FPS. The rendering and browser integrations stay in JavaScript; the deterministic simulation core is implemented in Rust and compiled to WebAssembly.
+Browser-based arena FPS written in Rust and compiled to WebAssembly. The published site is just two files:
+
+```text
+dist/
+├── index.html         markup, CSS and the wasm-bindgen loader inlined
+└── slop_sim_bg.wasm   the whole game
+```
 
 ## Architecture
 
 ```text
-Browser
-├── JavaScript
-│   ├── Three.js rendering, camera and character animation
-│   ├── HUD, menu, input and settings
-│   ├── Web Audio and local sound assets
-│   └── PeerJS room / network transport
-│
-└── WebAssembly
-    └── crates/slop-sim (Rust)
-        ├── player acceleration and movement integration
-        ├── gravity, stage boundaries and obstacle collision
-        ├── platform / rooftop landing resolution
-        ├── bot steering
-        └── player hitbox and headshot tests
+crates/slop-sim (Rust → WebAssembly)
+├── lib.rs      entry point, DOM event wiring, requestAnimationFrame loop
+├── game.rs     match flow, player, weapons, bots, pickups, effects, HUD
+├── hub.rs      command center (profile / settings)
+├── render.rs   WebGL2 renderer (PBR-style lighting, fog, ACES tonemapping)
+├── scene.rs    scene graph, materials, point lights
+├── mesh.rs     procedural geometry
+├── world.rs    map, character and viewmodel construction
+├── physics.rs  movement, collision, landing, bot steering, hit tests
+├── audio.rs    Web Audio synthesized SFX (optional local samples)
+├── profile.rs  localStorage profile
+├── math.rs     vectors, quaternions, matrices
+└── ui.rs       DOM helpers
 ```
 
-WASM is deliberately called once per simulation step, rather than crossing the JS/WASM boundary for every scalar calculation. The browser remains responsible for WebGL, DOM, audio, input devices and WebRTC.
+`index.html` only holds the HUD/menu markup and styles. No JavaScript libraries are used.
+
+Online multiplayer is not ported yet; the online buttons are disabled.
 
 ## Requirements
 
-- Rust stable and Cargo
-- `wasm32-unknown-unknown` Rust target
-- `wasm-pack`
-- Node.js 22.12+ and npm
-
-### Install the WebAssembly toolchain
+- Rust stable with the `wasm32-unknown-unknown` target
+- `wasm-pack` 0.13+
+- Node.js 22+ (build script and local server only, no npm packages)
 
 ```powershell
-rustup update stable
 rustup target add wasm32-unknown-unknown
 cargo install wasm-pack
 ```
 
-### Install JavaScript tools
-
-```powershell
-npm install
-```
-
-### Run development server
+## Development
 
 ```powershell
 npm run dev
 ```
 
-`npm run dev` compiles the Rust crate in development mode before starting Vite. Open the local URL printed by Vite. Do not open `index.html` through `file://`, because browser module and audio fetches require HTTP.
+Builds a debug wasm into `dist/` and serves it on http://localhost:5173. Open it over HTTP, not `file://`.
 
-### Production build
+## Production build
 
 ```powershell
 npm run build
-npm run preview
+npm run serve
 ```
 
-The production build compiles `crates/slop-sim` to WebAssembly and bundles the browser client into `dist/`.
-
-### Tests
+## Tests
 
 ```powershell
-npm run check:js
-npm run check:rust
+npm test
 ```
-
-Rust unit tests cover movement acceleration, rooftop landing, stage boundaries, obstacle collision, head/body hit detection and bot steering.
 
 ## Sound assets
 
-Optional CC0 Freesound assets and the downloader are kept in `public/Assets/audio/`. Run the PowerShell downloader there to populate local MP3 files. API keys and downloaded audio are intentionally excluded from Git. The existing SFXMint URL fallbacks remain available if no local files are present.
+Sounds are synthesized by default. Optional CC0 Freesound samples can be downloaded with the script in `public/Assets/audio/`; when `manifest.json` exists there, the build copies it and the audio files to `dist/Assets/audio/`.
 
 ```powershell
 ./public/Assets/audio/download_freesound_assets.ps1
 ```
 
-## Migration notes
-
-This is a staged migration, not a source-to-source conversion of HTML into Rust. Simulation code has moved into `slop-sim`; rendering, networking and browser APIs remain in JavaScript because those APIs are native to the browser environment. The JavaScript physics fallback is retained for graceful startup if the WASM module cannot initialize, and prints the reason to the console.
-
 ## GitHub Actions
 
-Every push and pull request runs Rust formatting, native Rust unit tests, a WebAssembly build and a Vite production build.
+Every push and pull request runs the Rust unit tests and the build. Pushes to `main` deploy `dist/` to GitHub Pages.

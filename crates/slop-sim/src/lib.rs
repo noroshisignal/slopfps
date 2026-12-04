@@ -1,523 +1,361 @@
+//! SLOPSHOOTER: browser arena FPS. Rendering (WebGL2), audio, input, HUD and
+//! gameplay all live in this crate; the page only hosts markup and styles.
+
+pub mod audio;
+pub mod game;
+pub mod hub;
+pub mod math;
+pub mod mesh;
+pub mod physics;
+pub mod profile;
+pub mod render;
+pub mod scene;
+pub mod ui;
+pub mod world;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+use web_sys::{HtmlCanvasElement, KeyboardEvent, MouseEvent, PointerEvent, TouchEvent};
 
-const EPSILON: f32 = 1.0e-6;
+use game::{with_game, Game};
 
-#[derive(Clone, Copy, Debug)]
-struct Obstacle {
-    min_x: f32,
-    max_x: f32,
-    min_z: f32,
-    max_z: f32,
-    min_y: f32,
-    max_y: f32,
+/// Starts the requestAnimationFrame loop. It stops itself once `Game::frame` returns false.
+pub fn start_loop() {
+    let slot: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
+    let slot2 = slot.clone();
+    *slot2.borrow_mut() = Some(Closure::new(move |now: f64| {
+        let keep = with_game(|g| g.frame(now)).unwrap_or(true);
+        if keep {
+            if let Some(cb) = slot.borrow().as_ref() {
+                let _ = ui::window().request_animation_frame(cb.as_ref().unchecked_ref());
+            }
+        } else {
+            // Drop the closure on the next tick (cannot drop while it is running).
+            let slot = slot.clone();
+            ui::after(0, move || drop(slot.borrow_mut().take()));
+        }
+    }));
+    if let Some(cb) = slot2.borrow().as_ref() {
+        let _ = ui::window().request_animation_frame(cb.as_ref().unchecked_ref());
+    };
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Platform {
-    min_x: f32,
-    max_x: f32,
-    min_z: f32,
-    max_z: f32,
-    top: f32,
+fn click(id: &str, f: impl FnMut() + 'static) {
+    let mut f = f;
+    ui::on_id(id, "click", move |e: MouseEvent| {
+        e.prevent_default();
+        f();
+    });
 }
 
-#[wasm_bindgen]
-pub struct PhysicsWorld {
-    boundary: f32,
-    obstacles: Vec<Obstacle>,
-    platforms: Vec<Platform>,
+fn pointerdown(id: &str, f: impl FnMut(&PointerEvent) + 'static) {
+    let mut f = f;
+    ui::on_id(id, "pointerdown", move |e: PointerEvent| f(&e));
 }
 
-#[wasm_bindgen]
-impl PhysicsWorld {
-    #[wasm_bindgen(constructor)]
-    pub fn new(boundary: f32) -> PhysicsWorld {
-        PhysicsWorld {
-            boundary: boundary.max(1.0),
-            obstacles: Vec::new(),
-            platforms: Vec::new(),
+#[wasm_bindgen(start)]
+pub fn main() -> Result<(), JsValue> {
+    let doc = ui::document();
+    let canvas: HtmlCanvasElement = doc
+        .get_element_by_id("view")
+        .ok_or("missing #view canvas")?
+        .dyn_into()?;
+    let game = Game::new(canvas.clone())?;
+    game::install(game);
+
+    // Online play is not ported yet.
+    ui::set_disabled("hostBtn", true);
+    ui::set_disabled("joinBtn", true);
+    ui::set_disabled("joinCode", true);
+    ui::set_text("netStatus", "オンライン対戦は準備中。現在は BOT ARENA のみ遊べる。");
+
+    let win = ui::window();
+
+    // ---- keyboard
+    ui::on(&win, "keydown", |e: KeyboardEvent| {
+        let code = e.code();
+        if matches!(code.as_str(), "Space" | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight") {
+            e.prevent_default();
         }
+        let repeat = e.repeat();
+        with_game(|g| {
+            g.keys.insert(code.clone());
+            match code.as_str() {
+                "Space" if !repeat => g.space_pressed(),
+                "KeyR" => g.start_reload(),
+                "Digit1" => g.switch_weapon(0),
+                "Digit2" => g.switch_weapon(1),
+                "Digit3" => g.switch_weapon(2),
+                "Digit4" => g.switch_weapon(3),
+                "KeyC" if !repeat => g.toggle_crouch(),
+                "KeyQ" if !repeat => g.activate_shield(false),
+                "KeyF" if !repeat => g.activate_shockwave(),
+                "KeyE" if !repeat => g.start_air_brake(),
+                "Escape" if g.running && g.pointer_locked => g.pause_game(),
+                _ => {}
+            }
+        });
+    });
+    ui::on(&win, "keyup", |e: KeyboardEvent| {
+        let code = e.code();
+        with_game(|g| {
+            g.keys.remove(&code);
+            if code == "KeyE" {
+                g.stop_air_brake(true);
+            }
+        });
+    });
+
+    // ---- mouse
+    ui::on(&doc, "mousemove", |e: MouseEvent| {
+        with_game(|g| {
+            if g.running && g.pointer_locked {
+                g.look(e.movement_x() as f32, e.movement_y() as f32, false);
+            }
+        });
+    });
+    ui::on(&canvas, "mousedown", |e: MouseEvent| {
+        with_game(|g| match e.button() {
+            0 => {
+                if g.running && !g.pointer_locked {
+                    g.canvas.request_pointer_lock();
+                    return;
+                }
+                g.mouse_down = true;
+                g.semi_fired = false;
+                g.audio.unlock();
+            }
+            2 => {
+                e.prevent_default();
+                if g.running && g.pointer_locked {
+                    g.audio.unlock();
+                    if g.is_sniper() {
+                        g.set_sniper_aiming(true);
+                    } else {
+                        g.activate_shockwave();
+                    }
+                }
+            }
+            _ => {}
+        });
+    });
+    ui::on(&win, "mouseup", |e: MouseEvent| {
+        with_game(|g| match e.button() {
+            0 => {
+                g.mouse_down = false;
+                g.semi_fired = false;
+            }
+            2 => g.set_sniper_aiming(false),
+            _ => {}
+        });
+    });
+    ui::on(&canvas, "contextmenu", |e: MouseEvent| e.prevent_default());
+    {
+        let canvas = canvas.clone();
+        ui::on(&doc, "pointerlockchange", move |_: web_sys::Event| {
+            let locked = ui::document()
+                .pointer_lock_element()
+                .is_some_and(|el| el == *canvas.unchecked_ref::<web_sys::Element>());
+            with_game(|g| g.on_pointer_lock_change(locked));
+        });
     }
 
-    pub fn set_boundary(&mut self, boundary: f32) {
-        if boundary.is_finite() && boundary > 1.0 {
-            self.boundary = boundary;
-        }
+    // ---- menu / overlay buttons
+    click("resumeBtn", || {
+        with_game(|g| g.resume());
+    });
+    click("exitBtn", || {
+        with_game(|g| g.exit_to_menu());
+    });
+    click("rematchBtn", || {
+        with_game(|g| g.start_next_round());
+    });
+    click("matchExitBtn", || {
+        with_game(|g| g.exit_to_menu());
+    });
+    click("soloBtn", || {
+        with_game(|g| g.start_game());
+    });
+    click("shockAbility", || {
+        with_game(|g| {
+            g.audio.unlock();
+            g.activate_shockwave();
+        });
+    });
+    click("crouchBtn", || {
+        with_game(|g| g.toggle_crouch());
+    });
+    click("sniperBtn", || {
+        with_game(|g| g.toggle_touch_sniper());
+    });
+
+    // ---- command center
+    click("hubBtn", || hub::open("settings"));
+    click("hubClose", || ui::set_display("hub", "none"));
+    for tab in ui::query_all(".hub-tab") {
+        let name = tab.get_attribute("data-tab").unwrap_or_default();
+        ui::on(&tab, "click", move |_: MouseEvent| hub::render(&name));
+    }
+    if let Some(hub_el) = ui::el("hub") {
+        let target = hub_el.clone();
+        ui::on(&hub_el, "click", move |e: MouseEvent| {
+            let on_backdrop = e
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                .is_some_and(|t| t == *target.unchecked_ref::<web_sys::Element>());
+            if on_backdrop {
+                ui::set_display("hub", "none");
+            }
+        });
     }
 
-    pub fn clear_geometry(&mut self) {
-        self.obstacles.clear();
-        self.platforms.clear();
-    }
-
-    pub fn add_obstacle(
-        &mut self,
-        min_x: f32,
-        max_x: f32,
-        min_z: f32,
-        max_z: f32,
-        min_y: f32,
-        max_y: f32,
-    ) {
-        if [min_x, max_x, min_z, max_z, min_y, max_y]
-            .iter()
-            .all(|v| v.is_finite())
-            && min_x <= max_x
-            && min_z <= max_z
-            && min_y <= max_y
-        {
-            self.obstacles.push(Obstacle {
-                min_x,
-                max_x,
-                min_z,
-                max_z,
-                min_y,
-                max_y,
-            });
-        }
-    }
-
-    pub fn add_platform(
-        &mut self,
-        min_x: f32,
-        max_x: f32,
-        min_z: f32,
-        max_z: f32,
-        top: f32,
-    ) {
-        if [min_x, max_x, min_z, max_z, top]
-            .iter()
-            .all(|v| v.is_finite())
-            && min_x <= max_x
-            && min_z <= max_z
-        {
-            self.platforms.push(Platform {
-                min_x,
-                max_x,
-                min_z,
-                max_z,
-                top,
-            });
-        }
-    }
-
-    pub fn collides(&self, x: f32, z: f32, radius: f32, y: f32, height: f32) -> bool {
-        self.collides_inner(x, z, radius, y, height)
-    }
-
-    pub fn move_actor(
-        &self,
-        x: f32,
-        y: f32,
-        z: f32,
-        vx: f32,
-        vy: f32,
-        vz: f32,
-        dt: f32,
-        radius: f32,
-        height: f32,
-    ) -> MotionState {
-        let mut state = MotionState::new(x, y, z, vx, vy, vz, false);
-        self.move_actor_inner(&mut state, dt.max(0.0), radius, height);
-        state
-    }
-
-    pub fn landing_height(
-        &self,
-        x: f32,
-        z: f32,
-        previous_y: f32,
-        next_y: f32,
-        radius: f32,
-    ) -> f32 {
-        self.landing_height_inner(x, z, previous_y, next_y, radius)
-    }
-
-    /// Advances the local player's deterministic movement by one fixed tick.
-    /// Input vectors are already transformed into world-space by the JS camera layer.
-    #[allow(clippy::too_many_arguments)]
-    pub fn step_player(
-        &self,
-        x: f32,
-        y: f32,
-        z: f32,
-        vx: f32,
-        vy: f32,
-        vz: f32,
-        dt: f32,
-        wish_x: f32,
-        wish_z: f32,
-        max_speed: f32,
-        acceleration: f32,
-        crouching: bool,
-        grounded: bool,
-        jetpack_boost_timer: f32,
-        knockback_timer: f32,
-        radius: f32,
-        height: f32,
-        gravity: f32,
-    ) -> MotionState {
-        let dt = dt.clamp(0.0, 0.1);
-        let mut state = MotionState::new(x, y, z, vx, vy, vz, grounded);
-        state.knockback_timer = (knockback_timer - dt).max(0.0);
-        let launched = state.knockback_timer > 0.0;
-
-        let wish_len = wish_x.hypot(wish_z);
-        if wish_len > EPSILON {
-            let target_speed = if launched { max_speed * 0.28 } else { max_speed };
-            let target_x = wish_x / wish_len * target_speed;
-            let target_z = wish_z / wish_len * target_speed;
-            let response = 1.0 - (-acceleration.max(0.0) * dt).exp();
-            state.vx += (target_x - state.vx) * response;
-            state.vz += (target_z - state.vz) * response;
-        } else {
-            let drag = if launched {
-                0.72
-            } else if !grounded {
-                if jetpack_boost_timer > 0.0 { 0.22 } else { 1.65 }
-            } else {
-                5.8
-            };
-            let friction = (-drag * dt).exp();
-            state.vx *= friction;
-            state.vz *= friction;
-        }
-
-        state.speed = state.vx.hypot(state.vz);
-        let speed_limit = max_speed.max(0.0)
-            + if jetpack_boost_timer > 0.0 {
-                44.0 * (jetpack_boost_timer / 1.45).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-        if state.speed > speed_limit && state.speed > EPSILON {
-            let ratio = speed_limit / state.speed;
-            state.vx *= ratio;
-            state.vz *= ratio;
-            state.speed = speed_limit;
-        }
-
-        let was_airborne = !grounded;
-        state.fall_speed = state.vy;
-        let previous_y = state.y;
-        state.vy -= gravity.max(0.0) * dt;
-        state.y += state.vy * dt;
-        self.move_actor_inner(&mut state, dt, radius, height);
-
-        let floor_y = self.landing_height_inner(state.x, state.z, previous_y, state.y, radius);
-        if state.vy <= 0.0 && state.y <= floor_y && previous_y >= floor_y - 0.08 {
-            state.y = floor_y;
-            state.vy = 0.0;
-            state.grounded = true;
-            state.landed = was_airborne;
-        } else {
-            state.grounded = false;
-        }
-
-        state
-    }
-
-    /// Bot steering decision. Position/orientation rendering and attack timing stay in JS.
-    pub fn steer_bot(
-        &self,
-        bot_x: f32,
-        bot_z: f32,
-        target_x: f32,
-        target_z: f32,
-        strafe: f32,
-        vx: f32,
-        vz: f32,
-        dt: f32,
-        knocked_back: bool,
-    ) -> BotSteering {
-        let dx = target_x - bot_x;
-        let dz = target_z - bot_z;
-        let distance = dx.hypot(dz);
-        if knocked_back {
-            let drag = (-0.42 * dt.max(0.0)).exp();
-            return BotSteering { vx: vx * drag, vz: vz * drag, distance };
-        }
-
-        let (nx, nz) = if distance > EPSILON {
-            (dx / distance, dz / distance)
-        } else {
-            (0.0, 0.0)
+    // ---- touch controls
+    if let (Some(joy), Some(stick)) = (ui::el("joy"), ui::el("stick")) {
+        let move_joy = {
+            let joy = joy.clone();
+            let stick = stick.clone();
+            move |e: &PointerEvent| {
+                let r = joy.get_bounding_client_rect();
+                let dx = e.client_x() as f64 - (r.left() + r.width() / 2.0);
+                let dy = e.client_y() as f64 - (r.top() + r.height() / 2.0);
+                let m = (dx.hypot(dy) / 42.0).min(1.0);
+                let ang = dy.atan2(dx);
+                let (mx, my) = ((ang.cos() * m) as f32, (-ang.sin() * m) as f32);
+                with_game(|g| {
+                    g.touch.move_x = mx;
+                    g.touch.move_y = my;
+                });
+                let _ = stick
+                    .style()
+                    .set_property("transform", &format!("translate({}px,{}px)", mx * 35.0, -my * 35.0));
+            }
         };
-        let mut wish_x = 0.0;
-        let mut wish_z = 0.0;
-        if distance > 13.0 {
-            wish_x += nx;
-            wish_z += nz;
-        } else if distance < 7.0 {
-            wish_x -= nx * 0.65;
-            wish_z -= nz * 0.65;
-        }
-        wish_x += -nz * strafe * 0.55;
-        wish_z += nx * strafe * 0.55;
-        let wish_len = wish_x.hypot(wish_z);
-        if wish_len > EPSILON {
-            wish_x = wish_x / wish_len * 4.0;
-            wish_z = wish_z / wish_len * 4.0;
-        }
-        let response = (2.8 * dt.max(0.0)).clamp(0.0, 1.0);
-        BotSteering {
-            vx: vx + (wish_x - vx) * response,
-            vz: vz + (wish_z - vz) * response,
-            distance,
+        let mj = move_joy.clone();
+        let joy2 = joy.clone();
+        ui::on(&joy, "pointerdown", move |e: PointerEvent| {
+            with_game(|g| g.touch.joy_pointer = Some(e.pointer_id()));
+            let _ = joy2.set_pointer_capture(e.pointer_id());
+            mj(&e);
+        });
+        ui::on(&joy, "pointermove", move |e: PointerEvent| {
+            if with_game(|g| g.touch.joy_pointer == Some(e.pointer_id())).unwrap_or(false) {
+                move_joy(&e);
+            }
+        });
+        for ev in ["pointerup", "pointercancel"] {
+            let stick = stick.clone();
+            ui::on(&joy, ev, move |_: PointerEvent| {
+                with_game(|g| {
+                    g.touch.joy_pointer = None;
+                    g.touch.move_x = 0.0;
+                    g.touch.move_y = 0.0;
+                });
+                let _ = stick.style().set_property("transform", "");
+            });
         }
     }
+    pointerdown("fireBtn", |e| {
+        e.prevent_default();
+        with_game(|g| {
+            g.mouse_down = true;
+            g.semi_fired = false;
+        });
+    });
+    for ev in ["pointerup", "pointercancel"] {
+        ui::on_id("fireBtn", ev, |_: PointerEvent| {
+            with_game(|g| {
+                g.mouse_down = false;
+                g.semi_fired = false;
+            });
+        });
+    }
+    pointerdown("jumpBtn", |_| {
+        with_game(|g| g.touch.jump = true);
+    });
+    pointerdown("reloadBtn", |_| {
+        with_game(|g| g.start_reload());
+    });
+    pointerdown("shieldBtn", |e| {
+        e.prevent_default();
+        with_game(|g| {
+            g.audio.unlock();
+            g.activate_shield(false);
+        });
+    });
+    pointerdown("shockBtn", |e| {
+        e.prevent_default();
+        with_game(|g| {
+            g.audio.unlock();
+            g.activate_shockwave();
+        });
+    });
 
-    /// Ray-versus-player hitbox test used by local and authoritative online combat.
-    #[allow(clippy::too_many_arguments)]
-    pub fn actor_hit(
-        &self,
-        origin_x: f32,
-        origin_y: f32,
-        origin_z: f32,
-        dir_x: f32,
-        dir_y: f32,
-        dir_z: f32,
-        actor_x: f32,
-        actor_y: f32,
-        actor_z: f32,
-        max_range: f32,
-        crouched: bool,
-    ) -> HitResult {
-        let length = dir_x.hypot(dir_y).hypot(dir_z);
-        if length <= EPSILON || !length.is_finite() {
-            return HitResult::miss();
-        }
-        let dx = dir_x / length;
-        let dy = dir_y / length;
-        let dz = dir_z / length;
-        let head_y = actor_y + if crouched { 1.2 } else { 1.78 };
-        let head_to_origin = (actor_x - origin_x, head_y - origin_y, actor_z - origin_z);
-        let head_along = head_to_origin.0 * dx + head_to_origin.1 * dy + head_to_origin.2 * dz;
-        if head_along >= 0.0 && head_along < max_range {
-            let hx = origin_x + dx * head_along - actor_x;
-            let hy = origin_y + dy * head_along - head_y;
-            let hz = origin_z + dz * head_along - actor_z;
-            let head_radius = if crouched { 0.235 } else { 0.29 };
-            if hx * hx + hy * hy + hz * hz < head_radius * head_radius {
-                return HitResult::from_hit(head_along, 68.0, true);
+    // Right side of the screen is a look pad.
+    ui::on_passive(&canvas, "touchstart", |e: TouchEvent| {
+        let half = ui::window().inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(0.0) * 0.42;
+        let list = e.changed_touches();
+        for i in 0..list.length() {
+            if let Some(t) = list.get(i) {
+                if t.client_x() as f64 > half {
+                    with_game(|g| {
+                        g.touch.look_touch = Some(t.identifier());
+                        g.touch.last_x = t.client_x() as f32;
+                        g.touch.last_y = t.client_y() as f32;
+                    });
+                }
             }
         }
-
-        let center_y = actor_y + if crouched { 0.69 } else { 1.02 };
-        let to_center = (actor_x - origin_x, center_y - origin_y, actor_z - origin_z);
-        let along = to_center.0 * dx + to_center.1 * dy + to_center.2 * dz;
-        if along < 0.0 || along > max_range {
-            return HitResult::miss();
-        }
-        let cx = origin_x + dx * along - actor_x;
-        let cy = origin_y + dy * along - center_y;
-        let cz = origin_z + dz * along - actor_z;
-        let radius = if crouched { 0.54 } else { 0.66 };
-        if cx * cx + cy * cy + cz * cz < radius * radius {
-            HitResult::from_hit(along, 34.0, false)
-        } else {
-            HitResult::miss()
-        }
-    }
-
-    fn collides_inner(&self, x: f32, z: f32, radius: f32, y: f32, height: f32) -> bool {
-        if x.abs() > self.boundary - radius || z.abs() > self.boundary - radius {
-            return true;
-        }
-        for obstacle in &self.obstacles {
-            if x + radius <= obstacle.min_x
-                || x - radius >= obstacle.max_x
-                || z + radius <= obstacle.min_z
-                || z - radius >= obstacle.max_z
-            {
-                continue;
-            }
-            if y >= obstacle.max_y - 0.08 {
-                continue;
-            }
-            if y + height > obstacle.min_y + 0.04 && y < obstacle.max_y - 0.04 {
-                return true;
+    });
+    ui::on_passive(&canvas, "touchmove", |e: TouchEvent| {
+        let list = e.changed_touches();
+        for i in 0..list.length() {
+            if let Some(t) = list.get(i) {
+                with_game(|g| {
+                    if g.touch.look_touch == Some(t.identifier()) && g.running {
+                        let (x, y) = (t.client_x() as f32, t.client_y() as f32);
+                        let (dx, dy) = (x - g.touch.last_x, y - g.touch.last_y);
+                        g.look(dx, dy, true);
+                        g.touch.last_x = x;
+                        g.touch.last_y = y;
+                    }
+                });
             }
         }
-        false
-    }
-
-    fn move_actor_inner(&self, state: &mut MotionState, dt: f32, radius: f32, height: f32) {
-        let next_x = state.x + state.vx * dt;
-        let next_z = state.z + state.vz * dt;
-        if !self.collides_inner(next_x, state.z, radius, state.y, height) {
-            state.x = next_x;
-        } else {
-            state.vx *= -0.15;
-        }
-        if !self.collides_inner(state.x, next_z, radius, state.y, height) {
-            state.z = next_z;
-        } else {
-            state.vz *= -0.15;
-        }
-    }
-
-    fn landing_height_inner(&self, x: f32, z: f32, previous_y: f32, next_y: f32, radius: f32) -> f32 {
-        let mut floor = 0.0_f32;
-        for surface in &self.platforms {
-            if x + radius <= surface.min_x
-                || x - radius >= surface.max_x
-                || z + radius <= surface.min_z
-                || z - radius >= surface.max_z
-            {
-                continue;
-            }
-            if previous_y >= surface.top - 0.08 && next_y <= surface.top + 0.02 {
-                floor = floor.max(surface.top);
+    });
+    ui::on_passive(&canvas, "touchend", |e: TouchEvent| {
+        let list = e.changed_touches();
+        for i in 0..list.length() {
+            if let Some(t) = list.get(i) {
+                with_game(|g| {
+                    if g.touch.look_touch == Some(t.identifier()) {
+                        g.touch.look_touch = None;
+                    }
+                });
             }
         }
-        floor
-    }
-}
+    });
 
-#[wasm_bindgen]
-pub struct MotionState {
-    x: f32,
-    y: f32,
-    z: f32,
-    vx: f32,
-    vy: f32,
-    vz: f32,
-    grounded: bool,
-    knockback_timer: f32,
-    speed: f32,
-    landed: bool,
-    fall_speed: f32,
-}
+    // ---- focus
+    ui::on(&doc, "visibilitychange", |_: web_sys::Event| {
+        let hidden = ui::document().hidden();
+        with_game(|g| {
+            if hidden {
+                g.on_focus_lost();
+            } else {
+                g.reset_clock();
+            }
+        });
+    });
+    ui::on(&win, "blur", |_: web_sys::Event| {
+        with_game(|g| g.on_focus_lost());
+    });
+    ui::on(&win, "gamepadconnected", |_: web_sys::Event| {
+        with_game(|g| g.show_toast("GAMEPAD CONNECTED"));
+    });
 
-impl MotionState {
-    fn new(x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32, grounded: bool) -> MotionState {
-        MotionState {
-            x, y, z, vx, vy, vz, grounded,
-            knockback_timer: 0.0,
-            speed: vx.hypot(vz),
-            landed: false,
-            fall_speed: vy,
-        }
-    }
-}
-
-#[wasm_bindgen]
-impl MotionState {
-    #[wasm_bindgen(getter)] pub fn x(&self) -> f32 { self.x }
-    #[wasm_bindgen(getter)] pub fn y(&self) -> f32 { self.y }
-    #[wasm_bindgen(getter)] pub fn z(&self) -> f32 { self.z }
-    #[wasm_bindgen(getter)] pub fn vx(&self) -> f32 { self.vx }
-    #[wasm_bindgen(getter)] pub fn vy(&self) -> f32 { self.vy }
-    #[wasm_bindgen(getter)] pub fn vz(&self) -> f32 { self.vz }
-    #[wasm_bindgen(getter)] pub fn grounded(&self) -> bool { self.grounded }
-    #[wasm_bindgen(getter)] pub fn knockback_timer(&self) -> f32 { self.knockback_timer }
-    #[wasm_bindgen(getter)] pub fn speed(&self) -> f32 { self.speed }
-    #[wasm_bindgen(getter)] pub fn landed(&self) -> bool { self.landed }
-    #[wasm_bindgen(getter)] pub fn fall_speed(&self) -> f32 { self.fall_speed }
-}
-
-#[wasm_bindgen]
-pub struct BotSteering {
-    vx: f32,
-    vz: f32,
-    distance: f32,
-}
-
-#[wasm_bindgen]
-impl BotSteering {
-    #[wasm_bindgen(getter)] pub fn vx(&self) -> f32 { self.vx }
-    #[wasm_bindgen(getter)] pub fn vz(&self) -> f32 { self.vz }
-    #[wasm_bindgen(getter)] pub fn distance(&self) -> f32 { self.distance }
-}
-
-#[wasm_bindgen]
-pub struct HitResult {
-    hit: bool,
-    distance: f32,
-    damage: f32,
-    head: bool,
-}
-
-impl HitResult {
-    fn miss() -> HitResult {
-        HitResult { hit: false, distance: 0.0, damage: 0.0, head: false }
-    }
-    fn from_hit(distance: f32, damage: f32, head: bool) -> HitResult {
-        HitResult { hit: true, distance, damage, head }
-    }
-}
-
-#[wasm_bindgen]
-impl HitResult {
-    #[wasm_bindgen(getter)] pub fn hit(&self) -> bool { self.hit }
-    #[wasm_bindgen(getter)] pub fn distance(&self) -> f32 { self.distance }
-    #[wasm_bindgen(getter)] pub fn damage(&self) -> f32 { self.damage }
-    #[wasm_bindgen(getter)] pub fn head(&self) -> bool { self.head }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn player_accelerates_forward() {
-        let world = PhysicsWorld::new(98.0);
-        let state = world.step_player(
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-            1.0 / 120.0, 0.0, -1.0, 13.5, 9.0,
-            false, true, 0.0, 0.0, 0.48, 1.7, 22.0,
-        );
-        assert!(state.vz < 0.0);
-        assert!(state.z < 0.0);
-    }
-
-    #[test]
-    fn roof_is_a_walkable_landing_surface() {
-        let mut world = PhysicsWorld::new(98.0);
-        world.add_platform(-2.0, 2.0, -2.0, 2.0, 4.0);
-        let state = world.step_player(
-            0.0, 4.2, 0.0, 0.0, -6.0, 0.0,
-            0.05, 0.0, 0.0, 13.5, 9.0,
-            false, false, 0.0, 0.0, 0.48, 1.7, 22.0,
-        );
-        assert!(state.grounded);
-        assert!(state.landed);
-        assert!((state.y - 4.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn boundary_blocks_actor_motion() {
-        let world = PhysicsWorld::new(5.0);
-        let state = world.move_actor(4.7, 0.0, 0.0, 10.0, 0.0, 0.0, 0.1, 0.48, 1.7);
-        assert!((state.x - 4.7).abs() < 0.001);
-        assert!(state.vx < 0.0);
-    }
-
-    #[test]
-    fn obstacle_blocks_side_motion_but_allows_roof_clearance() {
-        let mut world = PhysicsWorld::new(98.0);
-        world.add_obstacle(-1.0, 1.0, -1.0, 1.0, 0.0, 3.0);
-        assert!(world.collides(0.0, 0.0, 0.48, 0.0, 1.7));
-        assert!(!world.collides(0.0, 0.0, 0.48, 3.0, 1.7));
-    }
-
-    #[test]
-    fn actor_hit_separates_head_and_body() {
-        let world = PhysicsWorld::new(98.0);
-        let head = world.actor_hit(0.0, 1.78, 5.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 20.0, false);
-        assert!(head.hit);
-        assert!(head.head);
-        let body = world.actor_hit(0.0, 1.02, 5.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 20.0, false);
-        assert!(body.hit);
-        assert!(!body.head);
-    }
-
-    #[test]
-    fn bot_steers_toward_distant_target() {
-        let world = PhysicsWorld::new(98.0);
-        let steer = world.steer_bot(0.0, 0.0, 20.0, 0.0, 1.0, 0.0, 0.0, 1.0 / 60.0, false);
-        assert!(steer.vx > 0.0);
-        assert!(steer.distance > 13.0);
-    }
+    web_sys::console::info_1(&"[SLOPSHOOTER] Rust/WASM runtime ready".into());
+    Ok(())
 }

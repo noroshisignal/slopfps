@@ -23,7 +23,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-          components: rustfmt
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
@@ -34,14 +33,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-      - name: Install JavaScript dependencies
-        run: npm ci
       - name: Run Rust tests
         run: cargo test --manifest-path crates/slop-sim/Cargo.toml
-      - name: Check JavaScript syntax
-        run: npm run check:js
-      - name: Build WebAssembly and browser app
+      - name: Build single HTML + wasm
         run: npm run build
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
