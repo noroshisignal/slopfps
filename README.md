@@ -14,6 +14,7 @@ dist/
 crates/slop-sim (Rust → WebAssembly)
 ├── lib.rs      entry point, DOM event wiring, requestAnimationFrame loop
 ├── game.rs     match flow, player, weapons, bots, pickups, effects, HUD
+├── game/net.rs online rooms over PeerJS (host-authoritative protocol)
 ├── hub.rs      command center (profile / settings)
 ├── render.rs   WebGL2 renderer (PBR-style lighting, fog, ACES tonemapping)
 ├── scene.rs    scene graph, materials, point lights
@@ -26,9 +27,9 @@ crates/slop-sim (Rust → WebAssembly)
 └── ui.rs       DOM helpers
 ```
 
-`index.html` only holds the HUD/menu markup and styles. No JavaScript libraries are used.
+`index.html` only holds the HUD/menu markup and styles. The only JavaScript library is PeerJS, loaded from a CDN for online play.
 
-Online multiplayer is not ported yet; the online buttons are disabled.
+Online rooms (up to 6 players) use PeerJS Cloud for signaling and WebRTC data channels between players. The host is authoritative: guests send 30 Hz state snapshots, shots and ability events; the host resolves hits and damage and broadcasts world snapshots (`game/net.rs`).
 
 ## Requirements
 

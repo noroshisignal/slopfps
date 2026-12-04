@@ -66,12 +66,6 @@ pub fn main() -> Result<(), JsValue> {
     let game = Game::new(canvas.clone())?;
     game::install(game);
 
-    // Online play is not ported yet.
-    ui::set_disabled("hostBtn", true);
-    ui::set_disabled("joinBtn", true);
-    ui::set_disabled("joinCode", true);
-    ui::set_text("netStatus", "オンライン対戦は準備中。現在は BOT ARENA のみ遊べる。");
-
     let win = ui::window();
 
     // ---- keyboard
@@ -177,7 +171,18 @@ pub fn main() -> Result<(), JsValue> {
         with_game(|g| g.exit_to_menu());
     });
     click("soloBtn", || {
-        with_game(|g| g.start_game());
+        with_game(|g| g.start_solo());
+    });
+    click("hostBtn", || {
+        with_game(|g| g.host_room());
+    });
+    click("joinBtn", || {
+        with_game(|g| g.join_room());
+    });
+    ui::on_id("joinCode", "keydown", |e: KeyboardEvent| {
+        if e.key() == "Enter" {
+            with_game(|g| g.join_room());
+        }
     });
     click("shockAbility", || {
         with_game(|g| {

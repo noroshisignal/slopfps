@@ -15,6 +15,8 @@ use crate::scene::{DrawItem, LightItem, Material, NodeId, PointLight, Scene};
 use crate::ui;
 use crate::world::{self, animate_actor, build_map, make_actor, rand, rand_range, Actor, Builder, MapBuild, Viewmodel};
 
+mod net;
+
 pub const FIXED_DT: f32 = 1.0 / 120.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -147,6 +149,8 @@ pub struct Game {
     weapon_scale: Vec3,
 
     pub running: bool,
+    pub online: bool,
+    net: net::Net,
     pub loop_active: bool,
     pub game_over: bool,
     player: Player,
@@ -286,6 +290,8 @@ impl Game {
             viewmodel,
             weapon_scale: Vec3::ONE,
             running: false,
+            online: false,
+            net: net::Net::new(),
             loop_active: false,
             game_over: false,
             player: Player {
@@ -431,7 +437,7 @@ impl Game {
     }
 
     fn init_player(&mut self) {
-        let (x, z, yaw) = self.spawn_point(0);
+        let (x, z, yaw) = self.spawn_point(self.my_slot());
         self.player = Player {
             pos: v3(x, 0.0, z),
             vel: Vec3::ZERO,
@@ -452,6 +458,7 @@ impl Game {
         for b in self.bots.drain(..) {
             self.scene.remove(b.actor.root);
         }
+        self.clear_remotes();
     }
 
     fn init_bots(&mut self) {
@@ -495,7 +502,8 @@ impl Game {
         }
     }
 
-    pub fn start_game(&mut self) {
+    pub fn start_game(&mut self, online: bool) {
+        self.online = online;
         self.active_map = self.selected_map.clone();
         self.game_over = false;
         self.running = true;
@@ -558,14 +566,24 @@ impl Game {
         self.cam_fov = 84.0;
         self.clear_actors();
         self.init_player();
-        self.init_bots();
+        self.init_online_roster();
+        if !online {
+            self.init_bots();
+        }
 
         ui::set_display("menu", "none");
         ui::set_display("hud", "block");
         ui::set_display("pause", "none");
         ui::set_display("touch", if has_touch() { "block" } else { "none" });
         ui::set_text("modeLabel", &format!("FREE FOR ALL // {}", self.active_map.to_uppercase()));
-        ui::set_text("roomLabel", "");
+        let room = if !online {
+            String::new()
+        } else if self.is_host() {
+            format!("ROOM {}", self.net.room_code)
+        } else {
+            "ROOM CONNECTED".into()
+        };
+        ui::set_text("roomLabel", &room);
         if let Some(f) = ui::el("feed") {
             f.set_inner_html("");
         }
@@ -590,14 +608,11 @@ impl Game {
         self.scene.n(self.viewmodel.side).mat.set_color(0x59f5ff);
         self.scene.n(self.viewmodel.stripe).mat.set_color(0xff398e);
         self.weapon_scale = Vec3::ONE;
-        ui::set_text("ping", "LOCAL");
+        ui::set_text("ping", if !online { "LOCAL" } else if self.is_host() { "HOST" } else { "--" });
         ui::set_display("deathOverlay", "none");
         ui::toggle_class("lowHealth", "active", false);
         self.update_weapon_hud();
-        ui::set_text("playerCount", "1/6");
-        if let Some(r) = ui::el("playerRows") {
-            r.set_inner_html("");
-        }
+        self.render_scoreboard();
         ui::set_display("abilityHud", "flex");
         ui::set_display("ammo", "block");
         if let Some(c) = ui::query(".crosshair") {
@@ -615,7 +630,7 @@ impl Game {
             crate::start_loop();
         }
         self.canvas.request_pointer_lock();
-        self.show_toast("ELIMINATE ALL HOSTILES");
+        self.show_toast(if online { "FREE FOR ALL // 6 OPERATORS" } else { "ELIMINATE ALL HOSTILES" });
         ui::after(650, || {
             with_game(|g| {
                 if g.running && !g.pointer_locked {
@@ -626,8 +641,13 @@ impl Game {
     }
 
     pub fn start_next_round(&mut self) {
-        if self.game_over {
-            self.start_game();
+        if !self.game_over {
+            return;
+        }
+        if self.online {
+            self.host_next_round();
+        } else {
+            self.start_game(false);
         }
     }
 
@@ -647,9 +667,14 @@ impl Game {
         self.keys.clear();
         self.mouse_down = false;
         self.pad_fire = false;
+        self.close_peer();
     }
 
     fn finish_match(&mut self, title: &str, subtitle: &str) {
+        self.finish_match_online(None, title, subtitle);
+    }
+
+    fn finish_match_online(&mut self, winner: Option<&str>, title: &str, subtitle: &str) {
         if self.game_over {
             return;
         }
@@ -660,18 +685,27 @@ impl Game {
         self.semi_fired = false;
         self.stop_air_brake(true);
         self.set_sniper_aiming(false);
+        let won = winner.is_some_and(|w| w == self.net.my_id);
+        let title = if won { "VICTORY" } else { title };
         ui::set_text("killTitle", title);
         ui::set_text("killSub", subtitle);
         ui::restart_class("killBanner", "show");
         ui::set_text("matchEndTitle", title);
         ui::set_text("matchEndSub", subtitle);
-        ui::set_text("matchEndMessage", "同じ設定で次のラウンドを開始できます。");
-        ui::set_disabled("rematchBtn", false);
-        ui::set_text("rematchBtn", "PLAY AGAIN");
+        let host = self.is_host();
+        let (msg, btn) = match (self.online, host) {
+            (false, _) => ("同じ設定で次のラウンドを開始できます。", "PLAY AGAIN"),
+            (true, true) => ("このルームは維持されています。ホストが次のラウンドを開始できます。", "START NEXT ROUND // SAME ROOM"),
+            (true, false) => ("ルームに接続したままです。ホストが次のラウンドを開始するまで待機してください。", "WAITING FOR HOST"),
+        };
+        ui::set_text("matchEndMessage", msg);
+        ui::set_disabled("rematchBtn", self.online && !host);
+        ui::set_text("rematchBtn", btn);
         ui::set_display("matchEndOverlay", "grid");
         ui::set_display("pause", "none");
         self.show_toast(title);
         ui::document().exit_pointer_lock();
+        self.host_match_end(title, subtitle);
     }
 
     pub fn pause_game(&mut self) {
@@ -1394,6 +1428,9 @@ impl Game {
             }
             "overdrive" => {
                 self.overdrive_timer = self.overdrive_timer.max(7.0);
+                if self.online {
+                    self.online_ability("overdrive");
+                }
                 self.show_toast("OVERDRIVE // 7 SEC");
             }
             "shield" => {
@@ -1401,8 +1438,12 @@ impl Game {
                 self.activate_shield(true);
             }
             _ => {
-                self.player.hp = (self.player.hp + 38.0).min(100.0);
-                self.show_toast("REPAIR CELL +38 HP");
+                if self.online {
+                    self.online_ability("repair");
+                } else {
+                    self.player.hp = (self.player.hp + 38.0).min(100.0);
+                    self.show_toast("REPAIR CELL +38 HP");
+                }
             }
         }
         self.update_weapon_hud();
@@ -1476,6 +1517,14 @@ impl Game {
         self.recoil = clamp(self.recoil + rk, 0.0, 0.14);
         self.weapon_kick = (self.weapon_kick + kk).min(0.19);
 
+        if self.online {
+            self.online_fire(wi, &dirs);
+            if self.ammo == 0 {
+                self.start_reload();
+            }
+            self.update_weapon_hud();
+            return;
+        }
         let mut total = 0.0;
         for d in &dirs {
             let mut best = f32::INFINITY;
@@ -1718,6 +1767,9 @@ impl Game {
         self.audio.shield();
         let at = self.player.pos + v3(0.0, 1.0, 0.0);
         self.spawn_burst(at, 0x53dfff, 26, 5.0);
+        if self.online {
+            self.online_ability("shield");
+        }
         self.show_toast("AEGIS SHIELD // ACTIVE");
     }
 
@@ -1728,6 +1780,11 @@ impl Game {
         self.shock_cooldown = 3.0;
         let origin = self.player.pos;
         self.shockwave_fx(origin, 0x5cf4ff);
+        if self.online {
+            self.online_shockwave();
+            self.show_toast("SHOCKWAVE // LAUNCH");
+            return;
+        }
         for i in 0..self.bots.len() {
             let b = &mut self.bots[i];
             if !b.alive || (b.pos.x - origin.x).hypot(b.pos.z - origin.z) >= 18.0 {
@@ -1837,11 +1894,18 @@ impl Game {
             return;
         }
         self.ui_timer = 0.0;
-        let hp = self.player.hp;
-        ui::set_text("hp", &(hp.ceil() as i32).to_string());
-        ui::set_style("hpbar", "width", &format!("{}%", hp / self.max_hp() * 100.0));
-        ui::toggle_class("lowHealth", "active", hp > 0.0 && hp < 28.0);
-        ui::set_display("deathOverlay", if hp <= 0.0 { "grid" } else { "none" });
+        if !self.online {
+            let hp = self.player.hp;
+            ui::set_text("hp", &(hp.ceil() as i32).to_string());
+            ui::set_style("hpbar", "width", &format!("{}%", hp / self.max_hp() * 100.0));
+            ui::toggle_class("lowHealth", "active", hp > 0.0 && hp < 28.0);
+            ui::set_display("deathOverlay", if hp <= 0.0 { "grid" } else { "none" });
+        } else if let Some(row) = self.online_hud_row() {
+            let (hp, max, kills) = (row.hp, row.max_hp, row.kills);
+            ui::set_text("hp", &(hp.ceil() as i32).to_string());
+            ui::set_style("hpbar", "width", &format!("{}%", hp / max * 100.0));
+            ui::set_text("kills", &format!("{kills:02}"));
+        }
         ui::set_text("mag", &self.ammo.to_string());
         ui::set_text("reserve", &self.reserve.to_string());
         let secs = self.match_time.ceil().max(0.0) as i32;
@@ -1934,19 +1998,24 @@ impl Game {
         self.match_time -= dt;
         if self.match_time <= 0.0 {
             self.match_time = 0.0;
-            self.finish_match("MATCH COMPLETE", "TIME LIMIT");
+            if !self.online || self.is_host() {
+                self.finish_match("MATCH COMPLETE", "TIME LIMIT");
+            }
         }
         if self.game_over {
             return;
         }
         self.poll_gamepad(dt);
         self.update_player(dt);
-        self.update_bots(dt);
+        if !self.online {
+            self.update_bots(dt);
+        }
         self.update_reload(dt);
         if (self.mouse_down || self.pad_fire) && self.ammo > 0 && self.reload_timer <= 0.0 && self.player.hp > 0.0 {
             self.fire();
         }
         self.update_effects(dt);
+        self.update_net(dt);
         self.update_hud(dt);
         if self.player.hp > 0.0 && self.player.grounded && self.player.vel.x.hypot(self.player.vel.z) > 3.0 {
             self.footstep_clock -= dt;
