@@ -1,0 +1,21 @@
+# JavaScript tooling
+node_modules/
+dist/
+
+# Rust build output
+/target/
+/crates/slop-sim/target/
+/crates/slop-sim/pkg/
+
+# Local Freesound downloads and credentials are not source code.
+/public/Assets/audio/manifest.json
+/public/Assets/audio/download-report.json
+/public/Assets/audio/*.mp3
+/public/Assets/audio/*.wav
+/public/Assets/audio/*.ogg
+
+# Local editor / OS files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,40 @@
+{
+  "project": "SLOPSHOOTER",
+  "local_asset_source": "Freesound APIv2 public MP3 previews, CC0 only",
+  "search_authentication": {
+    "required": true,
+    "method": "token query parameter",
+    "documentation": "https://freesound.org/docs/api/overview.html",
+    "request_key": "https://freesound.org/apiv2/apply"
+  },
+  "preview_download_authentication": {
+    "oauth2_required": false,
+    "note": "Freesound generated MP3 preview URLs are public. The downloader uses preview URLs and does not call the OAuth2-protected original-download endpoint."
+  },
+  "license_policy": {
+    "accepted": [
+      "Creative Commons 0"
+    ],
+    "rejected": [
+      "Attribution",
+      "Attribution NonCommercial",
+      "other"
+    ],
+    "license_reference": "https://creativecommons.org/publicdomain/zero/1.0/"
+  },
+  "search_policy": {
+    "broad_first": true,
+    "note": "Freesound query terms separated by spaces are AND conditions. The downloader tries single-word alternatives to avoid over-restrictive queries."
+  },
+  "fallback": {
+    "provider": "SFXMint",
+    "license": "CC0 1.0 according to provider",
+    "notice": "Provider states these fallback sounds are AI-generated or procedurally synthesized, not field recordings."
+  },
+  "project_version": "v16",
+  "added_roles": {
+    "jetpack": "Jetpack ignition/thrust burst",
+    "damageHit": "Impact sound heard when the player receives damage"
+  },
+  "preservation": "Existing manifest entries and local audio files are retained; downloader skips roles whose files already exist."
+}
