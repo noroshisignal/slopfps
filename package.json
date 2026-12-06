@@ -1,14 +1,14 @@
 {
   "name": "slopfps",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "SLOPSHOOTER browser arena FPS written in Rust/WebAssembly (single HTML + wasm)",
+  "description": "SLOPSHOOTER browser arena FPS built with Godot 4 (web export)",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "build:dev": "node scripts/build.mjs --dev",
+    "build:debug": "node scripts/build.mjs --debug",
     "serve": "node scripts/serve.mjs",
-    "dev": "node scripts/build.mjs --dev && node scripts/serve.mjs",
-    "test": "cargo test --manifest-path crates/slop-sim/Cargo.toml"
+    "dev": "node scripts/build.mjs --debug && node scripts/serve.mjs",
+    "test": "node scripts/autotest.mjs"
   }
 }

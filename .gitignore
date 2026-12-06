@@ -2,10 +2,9 @@
 node_modules/
 dist/
 
-# Rust build output
-/target/
-/crates/slop-sim/target/
-/crates/slop-sim/pkg/
+# Godot import cache and local export output
+/godot/.godot/
+/godot/build/
 
 # Local Freesound downloads and credentials are not source code.
 /public/Assets/audio/manifest.json

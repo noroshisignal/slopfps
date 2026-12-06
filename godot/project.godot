@@ -1,11 +1,11 @@
 ; Engine configuration file.
-; SLOPSHOOTER Godot prototype (branch: godot-prototype)
+; SLOPSHOOTER — Godot 4.7 port of "Frontier Training Range v31".
 
 config_version=5
 
 [application]
 
-config/name="SLOPSHOOTER (Godot prototype)"
+config/name="SLOPSHOOTER"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
@@ -13,15 +13,22 @@ config/features=PackedStringArray("4.7", "GL Compatibility")
 
 window/size/viewport_width=1280
 window/size/viewport_height=720
-window/stretch/mode="canvas_items"
+window/stretch/mode="disabled"
 window/stretch/aspect="expand"
+
+[gui]
+
+theme/custom_font="res://fonts/NotoSansJP.ttf"
+
 
 [physics]
 
 common/physics_ticks_per_second=120
+common/max_physics_steps_per_frame=4
 
 [rendering]
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 anti_aliasing/quality/msaa_3d=1
+environment/defaults/default_clear_color=Color(0.027, 0.043, 0.094, 1)
