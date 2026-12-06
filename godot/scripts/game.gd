@@ -131,6 +131,8 @@ const DOUBLE_JUMP_VELOCITY := 12.5
 const AIR_BOOST_SPEED := 15.0
 const BOOST_COOLDOWN := 2.0
 var boost_cooldown := 0.0
+var boost_glide := 0.0  # seconds of frictionless travel after a boost
+const BOOST_GLIDE := 0.6
 var last_headshot_fx := 0.0
 var bots: Array[Dictionary] = []
 var next_bot_id := 1
@@ -488,6 +490,7 @@ func start_game(next_mode: String) -> void:
 	jetpack_charges = 1
 	jetpack_cooldown = 0.0
 	boost_cooldown = 0.0
+	boost_glide = 0.0
 	ui.jetpack_flash(false)
 	shield_cooldown = 0.0
 	shock_cooldown = 0.0
@@ -967,10 +970,7 @@ func _key_event(e: InputEventKey) -> void:
 	if code == KEY_SPACE and not e.echo:
 		mark_bhop_jump_press()
 		wall_kick_pending = true
-		var now := clock_now()
-		if last_space_tap > 0.0 and now - last_space_tap <= 320.0:
-			jetpack_pending = true
-		last_space_tap = now
+		last_space_tap = clock_now()
 	match code:
 		KEY_R:
 			start_reload()
@@ -1112,6 +1112,7 @@ func poll_gamepad(dt: float) -> void:
 	if running:
 		if edge.call(0):
 			mark_bhop_jump_press()
+			wall_kick_pending = true
 			touch_jump = true
 		if edge.call(1):
 			toggle_crouch()
@@ -1179,15 +1180,29 @@ func activate_jetpack() -> void:
 
 ## Shift: one burst toward the input direction relative to the view (view forward when there
 ## is no input), on the ground or in the air, on a ~2 s cooldown.
-func activate_boost(wish_dir: Vector3) -> void:
+## The input direction is rotated by the full view (yaw and pitch): forward while looking up
+## boosts upward. Downward components are dropped while standing on the ground.
+func activate_boost(ix: float, iz: float) -> void:
 	if not running or game_over or p_hp <= 0.0 or boost_cooldown > 0.0:
 		return
-	boost_cooldown = BOOST_COOLDOWN
-	var dir := wish_dir if wish_dir.length_squared() > 0.0 else forward_of(p_yaw)
-	dir.y = 0.0
+	var look := Vector3(-sin(p_yaw) * cos(p_pitch), sin(p_pitch), -cos(p_yaw) * cos(p_pitch))
+	var dir := right_of(p_yaw) * ix + look * iz
+	if dir.length_squared() < 1e-4:
+		dir = look
+	if p_grounded and dir.y < 0.0:
+		dir.y = 0.0
+	if dir.length_squared() < 1e-4:
+		dir = forward_of(p_yaw)
 	dir = dir.normalized()
+	boost_cooldown = BOOST_COOLDOWN
+	boost_glide = BOOST_GLIDE
 	p_vel.x += dir.x * AIR_BOOST_SPEED
 	p_vel.z += dir.z * AIR_BOOST_SPEED
+	if dir.y > 0.0:
+		p_vel.y = maxf(p_vel.y, 0.0) + dir.y * AIR_BOOST_SPEED
+		p_grounded = false
+	else:
+		p_vel.y += dir.y * AIR_BOOST_SPEED
 	_clamp_horizontal(MAX_HORIZONTAL_SPEED)
 	jetpack_fx_timer = 0.55
 	jetpack_boost_timer = 0.5
@@ -1227,6 +1242,8 @@ func update_player(dt: float) -> void:
 		wall_kick_cooldown = maxf(0.0, wall_kick_cooldown - dt)
 	if boost_cooldown > 0.0:
 		boost_cooldown = maxf(0.0, boost_cooldown - dt)
+	if boost_glide > 0.0:
+		boost_glide = maxf(0.0, boost_glide - dt)
 	if wall_kick_fx_timer > 0.0:
 		wall_kick_fx_timer = maxf(0.0, wall_kick_fx_timer - dt)
 	if p_hp <= 0.0:
@@ -1283,7 +1300,7 @@ func update_player(dt: float) -> void:
 	var shift_down := _key(KEY_SHIFT)
 	var sprint := not crouch and shift_down and p_grounded
 	if shift_down and not last_sprint:
-		activate_boost(wish)
+		activate_boost(ix, iz)
 	var cls: Dictionary = Defs.CHARACTER_DEFS.get(profile.character, Defs.CHARACTER_DEFS.vanguard)
 	var max_speed := (7.2 if crouch else (19.0 if sprint else 13.5)) * float(cls.speed) * (1.5 if speed_boost_timer > 0.0 else 1.0) * (1.35 if knife_mode else 1.0)
 	var wish_dir := wish.normalized() if wish.length_squared() > 0.0 else Vector3.ZERO
@@ -1292,7 +1309,7 @@ func update_player(dt: float) -> void:
 	var jumping_now := (_key(KEY_SPACE) or touch_jump) and p_grounded
 	if p_grounded and not jumping_now:
 		var sp := Vector2(p_vel.x, p_vel.z).length()
-		if sp > 0.001:
+		if sp > 0.001 and boost_glide <= 0.0:
 			var drop := maxf(sp, STOP_SPEED) * GROUND_FRICTION * (0.25 if launched else 1.0) * dt
 			var k := maxf(sp - drop, 0.0) / sp
 			p_vel.x *= k
@@ -1322,7 +1339,8 @@ func update_player(dt: float) -> void:
 	if wall_kick_pending:
 		wall_kick_pending = false
 		if not p_grounded:
-			perform_wall_kick()
+			if not perform_wall_kick():
+				activate_jetpack()
 			touch_jump = false
 	if (_key(KEY_SPACE) or touch_jump) and p_grounded:
 		p_vel.y = 8.2

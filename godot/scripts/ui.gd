@@ -284,7 +284,7 @@ func _build_menu() -> void:
 	controls.columns = 2
 	controls.add_theme_constant_override("h_separation", 8)
 	controls.add_theme_constant_override("v_separation", 8)
-	for pair in [["W A S D", "移動"], ["SHIFT", "入力方向へブースト / 2秒CD (押し続けでダッシュ)"], ["SPACE ×2", "JUMP / 真上にダブルジャンプ (着地で回復)"], ["MOUSE", "照準"], ["左クリック", "射撃 / ナイフは左スラッシュ"], ["R", "リロード"], ["1 KNIFE / 2-5 GUNS", "武器切替"], ["C", "しゃがみ切替"], ["Q", "シールド"], ["F", "ショックウェーブ / 3秒CD"], ["E", "空中停止 / 長押し最大2秒"], ["右クリック", "ADS / ナイフは右スラッシュ"], ["F1", "設定 / ESC 一時停止"]]:
+	for pair in [["W A S D", "移動"], ["SHIFT", "視点基準の入力方向へブースト (上を向くと上昇) / 2秒CD"], ["SPACE", "ジャンプ / 空中でもう一度押すと真上にダブルジャンプ (着地で回復)"], ["MOUSE", "照準"], ["左クリック", "射撃 / ナイフは左スラッシュ"], ["R", "リロード"], ["1 KNIFE / 2-5 GUNS", "武器切替"], ["C", "しゃがみ切替"], ["Q", "シールド"], ["F", "ショックウェーブ / 3秒CD"], ["E", "空中停止 / 長押し最大2秒"], ["右クリック", "ADS / ナイフは右スラッシュ"], ["F1", "設定 / ESC 一時停止"]]:
 		var cell := panel(sb(Color(1, 1, 1, 0.024), Color(1, 1, 1, 0.05), 1, Vector4(9, 6, 9, 6)))
 		cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var row := hbox(5)
