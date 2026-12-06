@@ -40,6 +40,22 @@ var ping: Label
 var player_count: Label
 var player_rows: VBoxContainer
 var feed_box: VBoxContainer
+var scoreboard_panel: PanelContainer
+static var _weapon_icons := {}
+
+## Kill-feed weapon badges (id, label, text colour, background, border, line-art SVG).
+const FEED_WEAPON_META := [
+	{"id": "vulcan", "label": "VULCAN", "color": Color("#82efff"), "bg": Color(85 / 255.0, 241 / 255.0, 1.0, 0.10), "border": Color(85 / 255.0, 241 / 255.0, 1.0, 0.27),
+		"svg": '<path d="M3 8h7l3-3h12l2 3h9v4h-8l-2 3H14l-3-3H3z"/><path d="M15 15l2 4h5l-1-4M27 8V5h5v3M4 8V5h5v3"/><path d="M31 10h6"/>'},
+	{"id": "nova", "label": "NOVA", "color": Color("#ffc27a"), "bg": Color(1.0, 166 / 255.0, 74 / 255.0, 0.11), "border": Color(1.0, 183 / 255.0, 94 / 255.0, 0.35),
+		"svg": '<path d="M3 7h8l4-3h13l3 3h6v5h-8l-3 3H14l-3-3H3z"/><path d="M13 15l2 4h6l-1-4M28 7V4h4v3M35 8h3"/><path d="M7 7V4h6v3"/>'},
+	{"id": "pulse", "label": "PULSE", "color": Color("#b4b7ff"), "bg": Color(151 / 255.0, 153 / 255.0, 1.0, 0.12), "border": Color(151 / 255.0, 153 / 255.0, 1.0, 0.36),
+		"svg": '<path d="M3 8h8l3-3h15l3 3h5v4h-8l-3 3H14l-3-3H3z"/><path d="M15 15l2 4h5l-1-4M22 5V2h6v3M33 9h5"/><path d="M8 8V5h5"/>'},
+	{"id": "lynx", "label": "LYNX", "color": Color("#ffe18a"), "bg": Color(1.0, 206 / 255.0, 92 / 255.0, 0.15), "border": Color(1.0, 219 / 255.0, 125 / 255.0, 0.52),
+		"svg": '<path d="M2 9h7l4-2h17l3 2h5v3h-9l-3 2H14l-3-2H2z"/><path d="M16 14l2 5h5l-1-5M14 7V4h16v3M20 3V1h5v2M34 9h5"/><path d="M4 9V6h6"/>'},
+	{"id": "knife", "label": "KNIFE", "color": Color("#ff9cbd"), "bg": Color(1.0, 76 / 255.0, 145 / 255.0, 0.12), "border": Color(1.0, 92 / 255.0, 155 / 255.0, 0.36),
+		"svg": '<path d="M5 15l8-5 20-8-10 12-9 3-4-2"/><path d="M13 10l5 7M7 14l-3 3"/>'},
+]
 var streak: Label
 var damage_stat: Label
 var crouch_state: Label
@@ -609,6 +625,8 @@ func _build_hud() -> void:
 	scv.add_child(player_rows)
 	hud.add_child(sc)
 	_place(sc, Control.PRESET_TOP_LEFT, Vector2(18, 104))
+	scoreboard_panel = sc
+	sc.visible = false  # shown only while Tab is held
 	# Kill feed
 	feed_box = vbox(6)
 	feed_box.alignment = BoxContainer.ALIGNMENT_BEGIN
@@ -912,6 +930,84 @@ func feed(text: String, own_name: String) -> void:
 	feed_box.add_child(line)
 	feed_box.move_child(line, 0)
 	_feed_lines.push_front({"node": line, "t": 4.3})
+	while _feed_lines.size() > 5:
+		var old: Dictionary = _feed_lines.pop_back()
+		(old.node as Node).queue_free()
+
+
+## White line-art icon rendered from the original's 40x20 SVG; tinted per weapon via modulate.
+static func _weapon_icon(i: int) -> Texture2D:
+	if not _weapon_icons.has(i):
+		var svg := '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20" width="40" height="20"><g fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">%s</g></svg>' % FEED_WEAPON_META[i].svg
+		var img := Image.new()
+		img.load_svg_from_string(svg, 2.0)
+		_weapon_icons[i] = ImageTexture.create_from_image(img)
+	return _weapon_icons[i]
+
+
+## Large kill-feed row: killer, weapon badge, elimination marker, victim.
+func feed_kill(killer: String, victim: String, weapon_id: int, own_name: String) -> void:
+	var meta: Dictionary = FEED_WEAPON_META[clampi(weapon_id, 0, FEED_WEAPON_META.size() - 1)]
+	var own := own_name.strip_edges().to_lower()
+	var self_kill := killer.to_lower() == "you" or (own != "" and killer.to_lower() == own)
+	var self_death := victim.to_lower() == "you" or (own != "" and victim.to_lower() == own)
+	var bg := Color(0.03, 0.065, 0.125, 0.95)
+	var edge := Color(114 / 255.0, 222 / 255.0, 1.0, 0.34)
+	var right_edge := Color("#ff4f91")
+	if self_kill:
+		edge = Color(202 / 255.0, 1.0, 104 / 255.0, 0.52)
+		right_edge = Color("#caff68")
+	if self_death:
+		edge = Color(1.0, 82 / 255.0, 109 / 255.0, 0.55)
+		right_edge = Color("#ff526d")
+		bg = Color(0.16, 0.035, 0.09, 0.96)
+	# Outer panel: background + 4px coloured right edge; inner panel: 1px outline and padding
+	# (a PanelContainer stretches its children, so the edge cannot be a separate ColorRect).
+	var outer := sb(bg, right_edge, 0, Vector4(0, 0, 0, 0))
+	outer.border_width_right = 4
+	var line := panel(outer)
+	var inner := panel(sb(Color(0, 0, 0, 0), edge, 1, Vector4(13, 10, 13, 10)))
+	line.add_child(inner)
+	line.custom_minimum_size = Vector2(430, 54)
+	var r := hbox(9)
+	r.alignment = BoxContainer.ALIGNMENT_CENTER
+	var k := lbl(killer, 12, Color("#d9ff8e") if self_kill else Color("#f2f9ff"), 800)
+	k.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	k.clip_text = true
+	k.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	r.add_child(k)
+	var badge := panel(sb(meta.bg, meta.border, 1, Vector4(6, 5, 6, 5), 4))
+	badge.custom_minimum_size.x = 78
+	var bh := hbox(4)
+	bh.alignment = BoxContainer.ALIGNMENT_CENTER
+	var icon := TextureRect.new()
+	icon.texture = _weapon_icon(clampi(weapon_id, 0, FEED_WEAPON_META.size() - 1))
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.custom_minimum_size = Vector2(30, 18)
+	icon.modulate = meta.color
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bh.add_child(icon)
+	bh.add_child(lbl(meta.label, 7, meta.color, 800, true))
+	badge.add_child(bh)
+	r.add_child(badge)
+	var marker := lbl("×", 17, Color("#d9ff8e") if self_kill else Color("#ff8db5"), 900, true)
+	marker.custom_minimum_size.x = 22
+	marker.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	marker.add_theme_color_override("font_shadow_color", Color(1, 72 / 255.0, 137 / 255.0, 0.45))
+	marker.add_theme_constant_override("shadow_outline_size", 6)
+	r.add_child(marker)
+	var v := lbl(victim, 12, Color("#ffc6d8"), 800)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	v.clip_text = true
+	v.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	r.add_child(v)
+	inner.add_child(r)
+	line.size_flags_horizontal = Control.SIZE_SHRINK_END
+	feed_box.add_child(line)
+	feed_box.move_child(line, 0)
+	_feed_lines.push_front({"node": line, "t": 5.2})
 	while _feed_lines.size() > 5:
 		var old: Dictionary = _feed_lines.pop_back()
 		(old.node as Node).queue_free()

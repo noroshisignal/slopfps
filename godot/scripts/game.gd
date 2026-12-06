@@ -344,6 +344,10 @@ func feed(text: String) -> void:
 	ui.feed(text, str(profile.name))
 
 
+func feed_kill(killer: String, victim: String, weapon_id: int) -> void:
+	ui.feed_kill(killer, victim, weapon_id, str(profile.name))
+
+
 func cam_forward() -> Vector3:
 	return -cam.global_transform.basis.z
 
@@ -607,6 +611,7 @@ func exit_to_menu() -> void:
 	running = false
 	match_paused = false
 	end_killcam()
+	ui.scoreboard_panel.visible = false
 	sfx.stop_ambient()
 	_release_mouse()
 	ui.hud.visible = false
@@ -941,6 +946,10 @@ func _input(e: InputEvent) -> void:
 
 func _key_event(e: InputEventKey) -> void:
 	var code := e.physical_keycode
+	if code == KEY_TAB:
+		ui.scoreboard_panel.visible = e.pressed and running and not ui.hub.visible and not ui.pause.visible
+		get_viewport().set_input_as_handled()
+		return
 	if not e.pressed:
 		keys[code] = false
 		if code == KEY_E:
@@ -1594,7 +1603,9 @@ func show_kill_streak_announcement(name: String, count: int) -> void:
 	show_toast("%s // %d KILL STREAK" % [n, count])
 
 
-func damage_bot(bot: Dictionary, dmg: float) -> bool:
+func damage_bot(bot: Dictionary, dmg: float, w: int = -1) -> bool:
+	if w < 0:
+		w = weapon_index
 	if not bot.alive:
 		return false
 	var applied := minf(bot.hp, maxf(0.0, dmg))
@@ -1615,7 +1626,7 @@ func damage_bot(bot: Dictionary, dmg: float) -> bool:
 		ui.kills.text = "%02d" % kills
 		ui.streak.text = str(streak)
 		kill_celebration(streak)
-		feed("YOU  ›  " + ("ELITE TITAN" if bot.elite else "HOSTILE-%d" % bot.id))
+		feed_kill("YOU", "ELITE TITAN" if bot.elite else "HOSTILE-%d" % bot.id, w)
 		if streak % 3 == 0:
 			overdrive_timer = 6.0
 			show_toast("KILL STREAK // OVERDRIVE")
@@ -1936,7 +1947,7 @@ func knife_slash(direction: float = 1.0) -> void:
 			if best.is_empty() or hit.dist < best.hit.dist:
 				best = {"bot": bot, "hit": hit}
 		if not best.is_empty():
-			damage_bot(best.bot, KNIFE_DAMAGE)
+			damage_bot(best.bot, KNIFE_DAMAGE, 4)
 			fx.weapon_impact_fx(best.hit.point, 0, false, aim)
 			sfx.impact_at(best.hit.point, false, false, 0.82)
 			hit_fx(false)
@@ -2412,6 +2423,7 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
 		keys[KEY_E] = false
 		keys[KEY_SPACE] = false
+		ui.scoreboard_panel.visible = false
 		jetpack_pending = false
 		if running:
 			stop_air_brake(true)
@@ -2892,7 +2904,7 @@ func damage_online_player(target_id: String, damage: float, attacker_id: String,
 		fx.spawn_burst(death_pos, 0xff4c9a, 52, 15)
 		fx.spawn_death_burst(death_pos, 0xff4c9a, 36, 18)
 		sfx.explosion(1.35)
-		feed(str(attacker.get("name", Defs.player_name(attacker_id))) + "  ›  " + str(target.get("name", Defs.player_name(target_id))))
+		feed_kill(str(attacker.get("name", Defs.player_name(attacker_id))), str(target.get("name", Defs.player_name(target_id))), weapon_id)
 		if attacker_id == my_id and not attacker.is_empty():
 			streak = attacker.streak
 			ui.streak.text = str(streak)
@@ -2908,7 +2920,7 @@ func damage_online_player(target_id: String, damage: float, attacker_id: String,
 			flash_damage(0.68, 0.13)
 			sfx.damage()
 	host_broadcast({"t": "combatFx", "target": target_id, "attacker": attacker_id, "x": target.x, "y": target.y, "z": target.z,
-		"point": [impact.x, impact.y, impact.z], "dead": target.hp <= 0.0, "head": is_headshot, "shield": shield_applied, "melee": weapon_id == 4})
+		"point": [impact.x, impact.y, impact.z], "dead": target.hp <= 0.0, "head": is_headshot, "shield": shield_applied, "melee": weapon_id == 4, "weapon": weapon_id})
 	update_online_hud()
 	return target.hp <= 0.0
 
@@ -3498,7 +3510,8 @@ func on_guest_data(p: Dictionary) -> void:
 				if attacker != my_id:
 					ui.kill_pop("TARGET DOWN", "HOSTILE ELIMINATED")
 					sfx.kill()
-				feed(Defs.player_name(attacker) + "  ›  " + Defs.player_name(tgt))
+				var wv: Variant = p.get("weapon")
+				feed_kill(Defs.player_name(attacker), Defs.player_name(tgt), int(wv) if (wv is float or wv is int) else (4 if p.get("melee", false) else 0))
 			else:
 				var head: bool = p.get("head", false)
 				var shield: bool = p.get("shield", false)
