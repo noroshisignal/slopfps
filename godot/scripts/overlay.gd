@@ -79,10 +79,10 @@ var vitals_ratio := 1.0
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var bg := ColorRect.new()
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mat = ShaderMaterial.new()
 	var sh := Shader.new()
 	sh.code = SHADER
@@ -92,7 +92,7 @@ func _ready() -> void:
 	var front := Control.new()
 	front.name = "Front"
 	front.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	front.set_anchors_preset(Control.PRESET_FULL_RECT)
+	front.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	front.draw.connect(_draw_front.bind(front))
 	add_child(front)
 
@@ -116,7 +116,7 @@ func tick(dt: float) -> void:
 
 func _draw_front(c: Control) -> void:
 	var center := c.size * 0.5
-	var bold := Kit.font(700)
+	var bold := Kit.display(700)
 	if scope_on:
 		var vmin := minf(c.size.x, c.size.y)
 		var dia := minf(vmin * 0.68, c.size.x * 0.78)

@@ -111,6 +111,26 @@ var damage_flash := 0.0
 var _damage_flash_hold := 0.0
 var low_health := false
 var _death_timer := -1.0
+var melee_seq := 0
+var wall_kick_pending := false
+var wall_kicks_remaining := 0
+var wall_kick_cooldown := 0.0
+var wall_kick_fx_timer := 0.0
+var killcam: Dictionary = {}  # {target_id, remaining, last_position, last_look}
+const KNIFE_RANGE := 2.75
+const KNIFE_DAMAGE := 42.0
+const WALL_KICK_LIMIT := 2
+# Source-style movement (metres / second).
+const GROUND_ACCEL := 10.0
+const GROUND_FRICTION := 5.8
+const STOP_SPEED := 3.0
+const AIR_ACCEL := 12.0
+const AIR_WISH_CAP := 1.25  # sv_air wishspeed cap: strafing gains speed, straight-line air control stays weak
+const MAX_HORIZONTAL_SPEED := 38.0
+const DOUBLE_JUMP_VELOCITY := 12.5
+const AIR_BOOST_SPEED := 15.0
+const BOOST_COOLDOWN := 2.0
+var boost_cooldown := 0.0
 var last_headshot_fx := 0.0
 var bots: Array[Dictionary] = []
 var next_bot_id := 1
@@ -456,12 +476,18 @@ func start_game(next_mode: String) -> void:
 	ping_sent = 0.0
 	last_space_tap = 0.0
 	reset_bhop()
+	wall_kick_pending = false
+	wall_kicks_remaining = 0
+	wall_kick_cooldown = 0.0
+	wall_kick_fx_timer = 0.0
+	end_killcam()
 	jetpack_pending = false
 	jetpack_boost_timer = 0.0
 	jetpack_fx_timer = 0.0
 	jetpack_trail_timer = 0.0
-	jetpack_charges = 2
+	jetpack_charges = 1
 	jetpack_cooldown = 0.0
+	boost_cooldown = 0.0
 	ui.jetpack_flash(false)
 	shield_cooldown = 0.0
 	shock_cooldown = 0.0
@@ -535,6 +561,7 @@ func start_game(next_mode: String) -> void:
 	weapon_g.scale = Vector3.ONE
 	ui.ping.text = "LOCAL" if mode == "solo" else ("HOST" if is_host else "--")
 	ui.death_overlay.visible = false
+	ui.death_status.text = "RESPAWNING..."
 	_death_timer = -1.0
 	low_health = false
 	ui.ability_hud.visible = true
@@ -542,6 +569,7 @@ func start_game(next_mode: String) -> void:
 	ui.overlay.crosshair_visible = true
 	apply_graphics_settings()
 	sfx.audio()
+	sfx.start_ambient(active_map)
 	_clock_start = clock_now()
 	_capture_mouse()
 	show_toast("BOT ARENA // 10 HOSTILES" if mode == "solo" else "FREE FOR ALL // %d OPERATORS" % Defs.PLAYER_LIMIT)
@@ -575,6 +603,8 @@ func start_next_round() -> void:
 func exit_to_menu() -> void:
 	running = false
 	match_paused = false
+	end_killcam()
+	sfx.stop_ambient()
 	_release_mouse()
 	ui.hud.visible = false
 	ui.pause.visible = false
@@ -687,9 +717,125 @@ func clear_actors() -> void:
 	player_histories.clear()
 
 
+## Nearest wall (obstacle side or arena edge) within reach; returns Vector3.ZERO when none.
+func get_wall_contact_normal(pos: Vector3, radius: float = 0.78, height: float = 1.7) -> Vector3:
+	var best := Vector3.ZERO
+	var best_distance := radius
+	for box in world.obstacles:
+		var min_y: float = box[4]
+		var max_y: float = box[5]
+		if pos.y + height < min_y + 0.05 or pos.y > max_y - 0.05:
+			continue
+		var px := clampf(pos.x, box[0], box[1])
+		var pz := clampf(pos.z, box[2], box[3])
+		var dx := pos.x - px
+		var dz := pos.z - pz
+		var dist := Vector2(dx, dz).length()
+		if dist < 1e-4:
+			var faces := [[absf(pos.x - box[0]), -1.0, 0.0], [absf(box[1] - pos.x), 1.0, 0.0], [absf(pos.z - box[2]), 0.0, -1.0], [absf(box[3] - pos.z), 0.0, 1.0]]
+			faces.sort_custom(func(a, b) -> bool: return a[0] < b[0])
+			dx = faces[0][1]
+			dz = faces[0][2]
+			dist = 1.0
+		if dist < best_distance:
+			best_distance = dist
+			best = Vector3(dx / dist, 0, dz / dist)
+	var edge := 49.0 * world.stage_scale
+	for e in [[edge - pos.x, -1.0, 0.0], [edge + pos.x, 1.0, 0.0], [edge - pos.z, 0.0, -1.0], [edge + pos.z, 0.0, 1.0]]:
+		if e[0] >= 0.0 and e[0] < best_distance:
+			best_distance = e[0]
+			best = Vector3(e[1], 0, e[2])
+	return best
+
+
+func perform_wall_kick() -> bool:
+	if p_grounded or wall_kicks_remaining <= 0 or wall_kick_cooldown > 0.0:
+		return false
+	var normal := get_wall_contact_normal(p_pos)
+	if normal == Vector3.ZERO:
+		return false
+	var fwd := forward_of(p_yaw)
+	p_vel.x = clampf(p_vel.x * 0.48 + normal.x * 14.0 + fwd.x * 3.2, -38.0, 38.0)
+	p_vel.z = clampf(p_vel.z * 0.48 + normal.z * 14.0 + fwd.z * 3.2, -38.0, 38.0)
+	p_vel.y = maxf(p_vel.y, 11.8)
+	p_grounded = false
+	wall_kicks_remaining -= 1
+	wall_kick_cooldown = 0.24
+	wall_kick_fx_timer = 0.28
+	fx.spawn_burst(p_pos - normal * 0.34 + Vector3(0, 1.0, 0), 0x6cefff, 22, 6.5)
+	sfx.wall_kick()
+	show_toast("WALL KICK // %d LEFT" % wall_kicks_remaining)
+	return true
+
+
+## Third-person look at whoever eliminated the local player.
+func start_killcam(target_id: Variant, duration: float = 2.15) -> void:
+	if not running or target_id == null or str(target_id) == "" or str(target_id) == my_id:
+		return
+	var tid := str(target_id)
+	killcam = {"target_id": tid, "remaining": duration, "last_position": cam.position, "last_look": p_pos}
+	ui.death_overlay.visible = true
+	ui.death_status.text = "KILLCAM // " + ("HOSTILE BOT" if tid.begins_with("bot-") else Defs.player_name(tid))
+	weapon_g.visible = false
+	cam.fov = 84.0
+	ui.overlay.scope_on = false
+
+
+func end_killcam() -> void:
+	killcam = {}
+	if weapon_g:
+		weapon_g.visible = true
+	if cam:
+		cam.fov = 84.0
+	if ui and ui.death_status:
+		ui.death_status.text = "RESPAWNING..."
+
+
+func update_killcam_camera(dt: float) -> bool:
+	if killcam.is_empty():
+		return false
+	killcam.remaining -= dt
+	var actor: Node3D = null
+	var tid: String = killcam.target_id
+	if tid.begins_with("bot-"):
+		var id := int(tid.substr(4))
+		for b in bots:
+			if b.id == id and (b.group as Node3D).visible:
+				actor = b.group
+				break
+	elif tid != "host" or my_id != "host":
+		var rec: Dictionary = remote_players.get(tid, {})
+		if not rec.is_empty() and (rec.avatar as Node3D).visible:
+			actor = rec.avatar
+	if actor:
+		var target := actor.global_position
+		# Rigs face -Z after their +PI yaw offset, so the camera sits behind along +Z.
+		var back := actor.global_transform.basis.z
+		back.y = 0.0
+		back = back.normalized() if back.length_squared() > 0.01 else Vector3(0, 0, -1)
+		var desired := target + back * 4.25 + Vector3(0, 2.15, 0)
+		cam.position = cam.position.lerp(desired, 1.0 - exp(-dt * 8.0))
+		var look := target + Vector3(0, 1.18, 0)
+		if not cam.position.is_equal_approx(look):
+			cam.look_at(look)
+		killcam.last_position = cam.position
+		killcam.last_look = look
+	else:
+		cam.position = cam.position.lerp(killcam.last_position, 1.0 - exp(-dt * 4.0))
+		if not cam.position.is_equal_approx(killcam.last_look):
+			cam.look_at(killcam.last_look)
+	if killcam.remaining <= 0.0:
+		end_killcam()
+		return false
+	return true
+
+
 func respawn_local() -> void:
+	end_killcam()
 	var sp := spawn_point("host")
 	reset_bhop()
+	wall_kicks_remaining = 0
+	wall_kick_pending = false
 	shield_visual = 0.0
 	low_health = false
 	p_pos = Vector3(sp.x, 0, sp.z)
@@ -820,6 +966,7 @@ func _key_event(e: InputEventKey) -> void:
 	keys[code] = true
 	if code == KEY_SPACE and not e.echo:
 		mark_bhop_jump_press()
+		wall_kick_pending = true
 		var now := clock_now()
 		if last_space_tap > 0.0 and now - last_space_tap <= 320.0:
 			jetpack_pending = true
@@ -912,6 +1059,7 @@ func touch_button(id: String, down: bool) -> void:
 		"jump":
 			if down:
 				mark_bhop_jump_press()
+				wall_kick_pending = true
 				touch_jump = true
 		"reload":
 			if down:
@@ -1009,20 +1157,16 @@ func stop_air_brake(restore: bool = true) -> void:
 	update_ability_hud()
 
 
+## Double jump: straight up only, once per airtime; landing restores it immediately.
 func activate_jetpack() -> void:
 	if not running or game_over or p_hp <= 0.0 or p_grounded or jetpack_charges <= 0:
 		return
-	reset_bhop()
-	jetpack_charges -= 1
-	if jetpack_charges == 0:
-		jetpack_cooldown = 3.0
+	jetpack_charges = 0
 	var f := forward_of(p_yaw)
-	p_vel.x += f.x * 46.0
-	p_vel.z += f.z * 46.0
-	p_vel.y = maxf(p_vel.y + 7.0, 16.0)
+	p_vel.y = maxf(p_vel.y, DOUBLE_JUMP_VELOCITY)
 	p_grounded = false
-	jetpack_boost_timer = 1.45
-	jetpack_fx_timer = 0.72
+	jetpack_boost_timer = 0.35
+	jetpack_fx_timer = 0.4
 	jetpack_trail_timer = 0.0
 	ui.jetpack_flash(true)
 	sfx.jetpack()
@@ -1030,7 +1174,45 @@ func activate_jetpack() -> void:
 	fx.spawn_burst(exhaust, 0x67efff, 38, 12)
 	fx.spawn_burst(exhaust, 0xffd68a, 14, 7)
 	update_ability_hud()
-	show_toast("JETPACK // BOOST %d/2" % (2 - jetpack_charges))
+	show_toast("DOUBLE JUMP")
+
+
+## Shift: one burst toward the input direction relative to the view (view forward when there
+## is no input), on the ground or in the air, on a ~2 s cooldown.
+func activate_boost(wish_dir: Vector3) -> void:
+	if not running or game_over or p_hp <= 0.0 or boost_cooldown > 0.0:
+		return
+	boost_cooldown = BOOST_COOLDOWN
+	var dir := wish_dir if wish_dir.length_squared() > 0.0 else forward_of(p_yaw)
+	dir.y = 0.0
+	dir = dir.normalized()
+	p_vel.x += dir.x * AIR_BOOST_SPEED
+	p_vel.z += dir.z * AIR_BOOST_SPEED
+	_clamp_horizontal(MAX_HORIZONTAL_SPEED)
+	jetpack_fx_timer = 0.55
+	jetpack_boost_timer = 0.5
+	sfx.dash()
+	var exhaust := p_pos - dir * 0.65 + Vector3(0, 0.6, 0)
+	fx.spawn_burst(exhaust, 0x67efff, 26, 9)
+	show_toast("BOOST")
+
+
+func _clamp_horizontal(limit: float) -> void:
+	var sp := Vector2(p_vel.x, p_vel.z).length()
+	if sp > limit:
+		p_vel.x *= limit / sp
+		p_vel.z *= limit / sp
+
+
+## Quake/Source PM_Accelerate: only adds speed along wish_dir up to wish_speed.
+func _accelerate(wish_dir: Vector3, wish_speed: float, accel: float, cap: float, dt: float) -> void:
+	var current := p_vel.x * wish_dir.x + p_vel.z * wish_dir.z
+	var add := minf(wish_speed, cap) - current
+	if add <= 0.0:
+		return
+	var step := minf(accel * wish_speed * dt, add)
+	p_vel.x += wish_dir.x * step
+	p_vel.z += wish_dir.z * step
 
 
 func _apply_camera(bob: float) -> void:
@@ -1041,10 +1223,17 @@ func _apply_camera(bob: float) -> void:
 func update_player(dt: float) -> void:
 	if air_brake_cooldown > 0.0:
 		air_brake_cooldown = maxf(0.0, air_brake_cooldown - dt)
+	if wall_kick_cooldown > 0.0:
+		wall_kick_cooldown = maxf(0.0, wall_kick_cooldown - dt)
+	if boost_cooldown > 0.0:
+		boost_cooldown = maxf(0.0, boost_cooldown - dt)
+	if wall_kick_fx_timer > 0.0:
+		wall_kick_fx_timer = maxf(0.0, wall_kick_fx_timer - dt)
 	if p_hp <= 0.0:
 		stop_air_brake(false)
-		cam.position = Vector3(p_pos.x, p_pos.y + (1.04 if p_crouch else 1.65), p_pos.z)
-		cam.rotation = Vector3(p_pitch + recoil, p_yaw + recoil_yaw, 0)
+		if not update_killcam_camera(dt):
+			cam.position = Vector3(p_pos.x, p_pos.y + (1.04 if p_crouch else 1.65), p_pos.z)
+			cam.rotation = Vector3(p_pitch + recoil, p_yaw + recoil_yaw, 0)
 		return
 	var rec: float = Defs.BALLISTICS[weapon_index].recoilRecovery
 	if air_brake_active:
@@ -1091,27 +1280,30 @@ func update_player(dt: float) -> void:
 	var launched := p_knockback > 0.0
 	var crouch := p_crouch
 	var wish := right * ix + fwd * iz
-	var sprint := not crouch and (_key(KEY_SHIFT))
+	var shift_down := _key(KEY_SHIFT)
+	var sprint := not crouch and shift_down and p_grounded
+	if shift_down and not last_sprint:
+		activate_boost(wish)
 	var cls: Dictionary = Defs.CHARACTER_DEFS.get(profile.character, Defs.CHARACTER_DEFS.vanguard)
-	var max_speed := (7.2 if crouch else (19.0 if sprint else 13.5)) * float(cls.speed) * (1.5 if speed_boost_timer > 0.0 else 1.0) * (1.35 if knife_mode else 1.0) * (1.0 if crouch else bhop_multiplier)
-	var accel := (1.15 if launched else (7.0 if crouch else 9.0)) if wish.length_squared() > 0.0 else 0.0
-	if wish.length_squared() > 0.0:
-		wish = wish.normalized() * (max_speed * 0.28 if launched else max_speed)
-		var response := 1.0 - exp(-accel * dt)
-		p_vel.x += (wish.x - p_vel.x) * response
-		p_vel.z += (wish.z - p_vel.z) * response
-	else:
-		var fr := exp(-(0.72 if launched else ((0.22 if jetpack_boost_timer > 0.0 else 1.65) if not p_grounded else 5.8)) * dt)
-		p_vel.x *= fr
-		p_vel.z *= fr
+	var max_speed := (7.2 if crouch else (19.0 if sprint else 13.5)) * float(cls.speed) * (1.5 if speed_boost_timer > 0.0 else 1.0) * (1.35 if knife_mode else 1.0)
+	var wish_dir := wish.normalized() if wish.length_squared() > 0.0 else Vector3.ZERO
+	var wish_speed := max_speed * minf(1.0, wish.length())
+	# A jump on this frame skips ground friction, so jumping keeps horizontal momentum.
+	var jumping_now := (_key(KEY_SPACE) or touch_jump) and p_grounded
+	if p_grounded and not jumping_now:
+		var sp := Vector2(p_vel.x, p_vel.z).length()
+		if sp > 0.001:
+			var drop := maxf(sp, STOP_SPEED) * GROUND_FRICTION * (0.25 if launched else 1.0) * dt
+			var k := maxf(sp - drop, 0.0) / sp
+			p_vel.x *= k
+			p_vel.z *= k
+		if wish_dir != Vector3.ZERO:
+			_accelerate(wish_dir, wish_speed, GROUND_ACCEL * (0.13 if launched else 1.0), INF, dt)
+	elif wish_dir != Vector3.ZERO:
+		_accelerate(wish_dir, wish_speed, AIR_ACCEL, AIR_WISH_CAP, dt)
+	_clamp_horizontal(MAX_HORIZONTAL_SPEED)
 	var speed := Vector2(p_vel.x, p_vel.z).length()
-	if sprint and not last_sprint and speed > 2.0:
-		sfx.dash()
-	last_sprint = sprint
-	var limit := max_speed + (44.0 * clampf(jetpack_boost_timer / 1.45, 0.0, 1.0) if jetpack_boost_timer > 0.0 else 0.0)
-	if speed > limit:
-		p_vel.x *= limit / speed
-		p_vel.z *= limit / speed
+	last_sprint = shift_down
 	# Trigger launch pads only while grounded. The cooldown prevents repeat launches on landing.
 	if p_pad_cooldown > 0.0:
 		p_pad_cooldown = maxf(0.0, p_pad_cooldown - dt)
@@ -1127,9 +1319,15 @@ func update_player(dt: float) -> void:
 			sfx.launch()
 			fx.spawn_burst(Vector3(pad.x, 0.9, pad.z), pad.color, 32, 9)
 			show_toast("JUMP PAD // LAUNCH")
+	if wall_kick_pending:
+		wall_kick_pending = false
+		if not p_grounded:
+			perform_wall_kick()
+			touch_jump = false
 	if (_key(KEY_SPACE) or touch_jump) and p_grounded:
 		p_vel.y = 8.2
 		p_grounded = false
+		wall_kicks_remaining = WALL_KICK_LIMIT
 		touch_jump = false
 	if jetpack_pending:
 		jetpack_pending = false
@@ -1152,6 +1350,11 @@ func update_player(dt: float) -> void:
 			if fall_speed < -5.0:
 				sfx.land(clampf(-fall_speed / 15.0, 0.35, 1.6))
 			register_bhop_landing()
+			wall_kicks_remaining = WALL_KICK_LIMIT
+			wall_kick_cooldown = 0.0
+			jetpack_charges = 1
+			jetpack_cooldown = 0.0
+			update_ability_hud()
 	else:
 		p_grounded = false
 	if p_invuln > 0.0:
@@ -1165,7 +1368,7 @@ func update_player(dt: float) -> void:
 	weapon_kick *= exp(-dt * 22.0)
 	var bob := sin(elapsed() * 13.0) * minf(0.014 if crouch else 0.035, speed * 0.002) if speed > 0.6 and p_grounded else 0.0
 	p_eye += ((1.04 if crouch else 1.65) - p_eye) * (1.0 - exp(-18.0 * dt))
-	var target_fov: float = Defs.AIM_FOV[weapon_index] if sniper_aiming else 84.0 + (10.0 * (jetpack_fx_timer / 0.68) if jetpack_fx_timer > 0.0 else 0.0)
+	var target_fov: float = Defs.AIM_FOV[weapon_index] if sniper_aiming else 84.0 + (10.0 * (jetpack_fx_timer / 0.68) if jetpack_fx_timer > 0.0 else 0.0) + (5.0 * (wall_kick_fx_timer / 0.28) if wall_kick_fx_timer > 0.0 else 0.0)
 	if absf(cam.fov - target_fov) > 0.15:
 		cam.fov = target_fov
 	_apply_camera(bob)
@@ -1327,6 +1530,8 @@ func fire() -> void:
 				continue
 			target_damage = Defs.cap_non_sniper_shot_damage(target_damage, weapon_index, b.max_hp)
 			var killed := damage_bot(b, target_damage)
+			if not last_hit.is_empty():
+				sfx.impact_at(last_hit.point, target_head, false, 0.58)
 			any_head = any_head or target_head
 			headshot_kill = headshot_kill or (weapon_index == 3 and target_head and killed)
 			if not last_hit.is_empty():
@@ -1464,7 +1669,7 @@ func update_reload(dt: float) -> void:
 			update_weapon_hud()
 
 
-func bot_damage(dmg: float) -> void:
+func bot_damage(dmg: float, attacker_id: Variant = null) -> void:
 	if p_invuln > 0.0 or p_hp <= 0.0:
 		return
 	var reduced := dmg * Defs.SHIELD_DAMAGE_MULTIPLIER if shield_visual > 0.0 else dmg
@@ -1477,11 +1682,12 @@ func bot_damage(dmg: float) -> void:
 	flash_damage(0.68, 0.11)
 	if p_hp <= 0.0:
 		reset_bhop()
+		wall_kicks_remaining = 0
 		clear_crouch_input()
 		streak = 0
 		ui.streak.text = "0"
+		start_killcam(attacker_id, 1.55)
 		show_toast("ELIMINATED")
-		ui.death_overlay.visible = true
 		_death_timer = 1.8
 
 
@@ -1600,7 +1806,7 @@ func update_bots(dt: float) -> void:
 				var cam_right := cam.global_transform.basis.x
 				var rel := pos - cam.global_position
 				var pan := clampf(rel.dot(cam_right) / maxf(1.0, rel.length()), -1.0, 1.0)
-				sfx.footstep(speed, false, clampf((1.0 - dist / 26.0) * 0.42, 0.035, 0.42), pan)
+				sfx.footstep(speed, false, 0.9, pan, b.pos, world.footstep_surface(b.pos), cam.global_transform.basis.x)
 		else:
 			b.step = maxf(0.0, b.step - dt)
 		var air := clampf(pos.y / 3.8, 0.0, 1.0)
@@ -1626,7 +1832,7 @@ func update_bots(dt: float) -> void:
 			var target := Vector3(p_pos.x, p_pos.y + (1.0 if p_crouch else 1.2), p_pos.z)
 			fx.tracer(muzzle, target, 0xffb64d if b.elite else 0xff5aab, 0.035, 0.62)
 			if randf() < accuracy:
-				bot_damage(randf_range(6.0 if b.heavy else 4.0, 9.0 if b.elite else 7.0))
+				bot_damage(randf_range(6.0 if b.heavy else 4.0, 9.0 if b.elite else 7.0), "bot-%d" % b.id)
 
 
 # ================================================================ pickups
@@ -1697,8 +1903,33 @@ func knife_slash(direction: float = 1.0) -> void:
 	knife_action_timer = 0.42
 	sfx.audio()
 	sfx.knife_slash(knife_action_direction)
+	var origin := cam.global_position
+	var aim := cam_forward()
 	var at := local_to_world(Vector3(knife_action_direction * 0.24, -0.16, -1.05))
 	fx.spawn_burst(at, 0xffd36a if knife_action_direction > 0.0 else 0x68efff, 9, 3.8)
+	if mode == "solo":
+		var best: Dictionary = {}
+		for bot in bots:
+			if not bot.alive:
+				continue
+			var hit := (bot.group as Actor).ray_hit(origin, aim, KNIFE_RANGE)
+			if hit.is_empty() or world.line_blocked(origin, aim, hit.dist):
+				continue
+			if best.is_empty() or hit.dist < best.hit.dist:
+				best = {"bot": bot, "hit": hit}
+		if not best.is_empty():
+			damage_bot(best.bot, KNIFE_DAMAGE)
+			fx.weapon_impact_fx(best.hit.point, 0, false, aim)
+			sfx.impact_at(best.hit.point, false, false, 0.82)
+			hit_fx(false)
+			show_toast("MELEE HIT // %d HP LEFT" % roundi(best.bot.hp))
+	elif mode == "online":
+		melee_seq += 1
+		var packet := {"s": melee_seq, "o": [origin.x, origin.y, origin.z], "d": [aim.x, aim.y, aim.z]}
+		if is_host:
+			host_process_melee(my_id, packet)
+		else:
+			guest_send({"t": "melee", "s": packet.s, "o": packet.o, "d": packet.d})
 
 
 func enter_knife_mode() -> void:
@@ -1995,8 +2226,6 @@ func update_effects(dt: float) -> void:
 		jetpack_boost_timer = maxf(0.0, jetpack_boost_timer - dt)
 	if jetpack_cooldown > 0.0:
 		jetpack_cooldown = maxf(0.0, jetpack_cooldown - dt)
-		if jetpack_cooldown == 0.0:
-			jetpack_charges = 2
 	if jetpack_fx_timer > 0.0:
 		jetpack_fx_timer = maxf(0.0, jetpack_fx_timer - dt)
 	if jetpack_boost_timer > 0.0:
@@ -2096,7 +2325,7 @@ func simulate(dt: float) -> void:
 		if footstep_clock <= 0.0:
 			var sprinting := _key(KEY_SHIFT)
 			footstep_clock = 0.62 if p_crouch else (0.29 if sprinting else (0.34 if ps > 5.0 else 0.43))
-			sfx.footstep(ps, p_crouch, 0.92)
+			sfx.footstep(ps, p_crouch, 1.0, 0.0, p_pos, world.footstep_surface(p_pos), cam.global_transform.basis.x)
 	elif ps < 0.8 or not p_grounded:
 		footstep_clock = 0.08
 	if _death_timer > 0.0:
@@ -2189,6 +2418,7 @@ func open_hub(tab: String = "profile") -> void:
 	ui.hub_notice.visible = running
 	ui.hub_notice.text = "ONLINE MATCH CONTINUES WHILE SETTINGS ARE OPEN. LOCAL CONTROLS ARE DISABLED." if mode == "online" and running else "MATCH PAUSED. SETTINGS APPLY WITHOUT RESETTING THE CURRENT ROUND."
 	ui.hub.visible = true
+	ui.hub.move_to_front()  # above the pause panel when opened from PAUSED
 	ui.render_hub(tab)
 
 
@@ -2345,6 +2575,10 @@ func _on_net_event(e: Dictionary) -> void:
 	if is_host:
 		match kind:
 			"open":
+				# Start playing right away; guests drop into the running match as they join.
+				if not running or mode != "online":
+					start_game("online")
+				ui.room_label.text = "ROOM " + room_code
 				set_net_status("ROOM CODE: %s // 参加者を待っています 1/6" % room_code)
 				show_toast("ROOM %s CREATED" % room_code)
 			"incoming":
@@ -2517,9 +2751,12 @@ func update_local_authoritative(row: Dictionary) -> void:
 		ui.death_overlay.visible = true
 		flash_damage(0.9, 0.18)
 		sfx.explosion(0.75)
+		start_killcam(row.get("lastAttacker"), 2.3)
 		show_toast("ELIMINATED")
 	if old <= 0.0 and p_hp > 0.0:
+		end_killcam()
 		reset_bhop()
+		wall_kicks_remaining = 0
 		p_crouch = false
 		p_eye = 1.65
 		update_crouch_hud()
@@ -2605,7 +2842,8 @@ func damage_online_player(target_id: String, damage: float, attacker_id: String,
 	var lethal_head := weapon_id == 3 and is_headshot
 	var shield_applied := shielded and not lethal_head
 	var base_damage := float(target.get("maxHp", 100.0)) * 0.8 if weapon_id == 3 and not is_headshot else damage
-	var final_damage: float = target.hp if lethal_head else base_damage * (Defs.SHIELD_DAMAGE_MULTIPLIER if shield_applied else 1.0)
+	var shield_factor := 0.68 if weapon_id == 4 else Defs.SHIELD_DAMAGE_MULTIPLIER
+	var final_damage: float = target.hp if lethal_head else base_damage * (shield_factor if shield_applied else 1.0)
 	target.hp = maxf(0.0, target.hp - final_damage)
 	if shield_applied:
 		sfx.shield_impact()
@@ -2615,13 +2853,13 @@ func damage_online_player(target_id: String, damage: float, attacker_id: String,
 	var crouch: bool = target.get("crouch", false)
 	var impact := Vector3(target.x, target.y + ((1.2 if crouch else 1.78) if is_headshot else (0.69 if crouch else 1.05)), target.z)
 	fx.weapon_impact_fx(impact, weapon_id, is_headshot, cam_forward())
+	sfx.impact_at(impact, is_headshot, shield_applied, 0.52)
 	if shielded:
 		fx.spawn_burst(impact, 0x55eaff, 10, 4.2)
-	if attacker_id != my_id:
-		sfx.hit(is_headshot, false)
 	if target.hp <= 0.0:
 		target.respawn = 2.6
 		target.streak = 0
+		target.lastAttacker = attacker_id
 		if not attacker.is_empty():
 			attacker.kills = int(_num(attacker.get("kills"))) + 1
 			attacker.score = int(_num(attacker.get("score"))) + 1
@@ -2644,16 +2882,92 @@ func damage_online_player(target_id: String, damage: float, attacker_id: String,
 				overdrive_timer = 6.0
 				show_toast("KILL STREAK // OVERDRIVE")
 		if target_id == my_id:
-			ui.death_overlay.visible = true
+			start_killcam(attacker_id, 2.3)
 			show_toast("ELIMINATED")
 	if target_id == "host":
 		p_hp = target.hp
 		if target_id == my_id:
 			flash_damage(0.68, 0.13)
 			sfx.damage()
-	host_broadcast({"t": "combatFx", "target": target_id, "attacker": attacker_id, "x": target.x, "y": target.y, "z": target.z, "dead": target.hp <= 0.0, "head": is_headshot, "shield": shield_applied})
+	host_broadcast({"t": "combatFx", "target": target_id, "attacker": attacker_id, "x": target.x, "y": target.y, "z": target.z,
+		"point": [impact.x, impact.y, impact.z], "dead": target.hp <= 0.0, "head": is_headshot, "shield": shield_applied, "melee": weapon_id == 4})
 	update_online_hud()
 	return target.hp <= 0.0
+
+
+## Host-authoritative knife hit: rewound poses, a short ray and the cover check.
+func host_process_melee(from_id: String, p: Dictionary) -> bool:
+	if not is_host or not _is_safe_int(p.get("s")) or float(p.s) < 0.0:
+		return false
+	var shooter: Dictionary = roster.get(from_id, {})
+	if shooter.is_empty() or shooter.hp <= 0.0:
+		return false
+	var entry := _entry_by_id(from_id)
+	var now := clock_now()
+	if not entry.is_empty():
+		if float(p.s) <= float(entry.get("last_melee_seq", -1.0)) or now - float(entry.get("last_melee_at", 0.0)) < 255.0:
+			return false
+		entry.last_melee_seq = float(p.s)
+		entry.last_melee_at = now
+	var pose := sample_player_history(from_id, now - Defs.INTERP_DELAY, shooter)
+	var yaw_v: Variant = pose.get("yaw")
+	var expected_yaw := float(yaw_v) if (yaw_v is float or yaw_v is int) else _num(shooter.get("yaw"))
+	var pitch := clampf(_num(shooter.get("pitch")), -1.25, 1.25)
+	var expected_dir := Vector3(-sin(expected_yaw) * cos(pitch), sin(pitch), -cos(expected_yaw) * cos(pitch)).normalized()
+	var direction := expected_dir
+	var d_raw: Variant = p.get("d")
+	if d_raw is Array and d_raw.size() == 3 and _all_finite(d_raw):
+		var reported_dir := Vector3(d_raw[0], d_raw[1], d_raw[2])
+		if reported_dir.length_squared() > 0.5:
+			reported_dir = reported_dir.normalized()
+			var flat_a := Vector3(expected_dir.x, 0, expected_dir.z).normalized()
+			var flat_b := Vector3(reported_dir.x, 0, reported_dir.z).normalized()
+			if flat_a.dot(flat_b) > 0.38:
+				direction = reported_dir
+	var px := _num(pose.get("x"))
+	var py := _num(pose.get("y"))
+	var pz := _num(pose.get("z"))
+	var origin := Vector3(px, py + (1.04 if bool(pose.get("crouch", false)) else 1.65), pz)
+	var o_raw: Variant = p.get("o")
+	if o_raw is Array and o_raw.size() == 3 and _all_finite(o_raw):
+		var reported := Vector3(o_raw[0], o_raw[1], o_raw[2])
+		# Allow the legitimate position delta a fast player accumulates between the guest
+		# snapshot and the host's rewind timestamp.
+		var speed := Vector2(_num(shooter.get("vx")), _num(shooter.get("vz"))).length()
+		var vertical_speed := absf(_num(shooter.get("vy")))
+		var lag_seconds := clampf((Defs.INTERP_DELAY + float(entry.get("rtt_ms", 0.0)) * 0.5) / 1000.0, 0.035, 0.22)
+		var h_tol := clampf(1.15 + speed * lag_seconds, 1.35, 4.4)
+		var v_tol := clampf(1.25 + vertical_speed * lag_seconds, 1.4, 4.0)
+		if Vector2(reported.x - px, reported.z - pz).length() <= h_tol and absf(reported.y - origin.y) <= v_tol and reported.y >= 0.0 and reported.y < 30.0:
+			origin = reported
+	var best: Dictionary = {}
+	for target in roster.values():
+		if target.id == from_id or target.hp <= 0.0:
+			continue
+		var target_pose := sample_player_history(str(target.id), now - Defs.INTERP_DELAY, target)
+		var actor := get_online_hit_actor(target, target_pose)
+		if actor == null:
+			continue
+		var hit := actor.ray_hit(origin, direction, KNIFE_RANGE)
+		if hit.is_empty() or world.line_blocked(origin, direction, hit.dist):
+			continue
+		if best.is_empty() or hit.dist < best.hit.dist:
+			best = {"target": target, "hit": hit}
+	if best.is_empty():
+		return false
+	var killed := damage_online_player(str(best.target.id), KNIFE_DAMAGE, from_id, false, 4)
+	if from_id == my_id:
+		hit_fx(false)
+	if not entry.is_empty():
+		net.send(entry.peer, {"t": "meleeConfirm", "hit": true, "killed": killed, "damage": KNIFE_DAMAGE, "s": p.s})
+	return true
+
+
+func _all_finite(a: Array) -> bool:
+	for v in a:
+		if not (v is float or v is int) or is_nan(float(v)) or is_inf(float(v)):
+			return false
+	return true
 
 
 func host_process_shot(from_id: String, p: Dictionary) -> bool:
@@ -2977,7 +3291,7 @@ func remote_render() -> void:
 				rec.next_step = now + clampf(560.0 - remote_speed * 30.0, 300.0, 470.0)
 				var cam_right := cam.global_transform.basis.x
 				var rel := avatar.position - cam.global_position
-				sfx.footstep(remote_speed, crouched, clampf((1.0 - remote_dist / 27.0) * 0.38, 0.025, 0.38), clampf(rel.dot(cam_right) / maxf(1.0, rel.length()), -1.0, 1.0))
+				sfx.footstep(remote_speed, crouched, 0.9, clampf(rel.dot(cam_right) / maxf(1.0, rel.length()), -1.0, 1.0), avatar.position, world.footstep_surface(avatar.position), cam_right)
 		else:
 			rec.next_step = now + 100.0
 		var shield_active := _num(row.get("shield")) > 0.0
@@ -3082,6 +3396,8 @@ func handle_host_packet(entry: Dictionary, p: Dictionary) -> void:
 				fxp.from = entry.id
 				show_remote_shot(fxp)
 				broadcast_shot_fx(entry.id, p)
+		"melee":
+			host_process_melee(entry.id, p)
 		"ability":
 			host_ability(entry.id, str(p.get("a", "")))
 		"ping":
@@ -3151,7 +3467,8 @@ func on_guest_data(p: Dictionary) -> void:
 				fx.shockwave_fx((rec.avatar as Node3D).position, 0x9b7dff)
 				sfx.shockwave()
 		"combatFx":
-			var pos := Vector3(_num(p.get("x")), _num(p.get("y")) + 1.0, _num(p.get("z")))
+			var pt: Variant = p.get("point")
+			var pos := Vector3(pt[0], pt[1], pt[2]) if pt is Array and pt.size() == 3 and _all_finite(pt) else Vector3(_num(p.get("x")), _num(p.get("y")) + 1.0, _num(p.get("z")))
 			var attacker := str(p.get("attacker", ""))
 			var tgt := str(p.get("target", ""))
 			if p.get("dead", false):
@@ -3168,13 +3485,6 @@ func on_guest_data(p: Dictionary) -> void:
 				var head: bool = p.get("head", false)
 				var shield: bool = p.get("shield", false)
 				fx.spawn_burst(pos, 0xffe27a if head else (0x55eaff if shield else 0x79f7ff), 22 if head else 14, 7.0 if head else 5.0)
-				if head:
-					if attacker != my_id:
-						sfx.hit(true, false)
-				elif shield:
-					sfx.shield_impact()
-				elif attacker != my_id:
-					sfx.hit(false, false)
 			if tgt == my_id:
 				flash_damage(0.68, 0.13)
 				if p.get("shield", false):
@@ -3184,7 +3494,13 @@ func on_guest_data(p: Dictionary) -> void:
 				if p_hp < 28.0:
 					low_health = true
 			if p.get("dead", false) and tgt == my_id:
-				ui.death_overlay.visible = true
+				start_killcam(attacker, 2.3)
+			if not p.get("dead", false):
+				sfx.impact_at(pos, bool(p.get("head", false)), bool(p.get("shield", false)), 0.5)
+		"meleeConfirm":
+			if p.get("hit", false):
+				hit_fx(false)
+				show_toast("KNIFE ELIMINATION" if p.get("killed", false) else "KNIFE HIT")
 		"hitConfirm":
 			if p.get("hit", false):
 				if p.get("headshotKill", false):

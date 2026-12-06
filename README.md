@@ -9,7 +9,7 @@ godot/
 ├── project.godot      Compatibility renderer, 120 Hz fixed simulation
 ├── main.tscn          root scene (scripts/game.gd)
 ├── export_presets.cfg "Web" preset (single-threaded, PeerJS in the HTML head)
-├── fonts/             Noto Sans JP (SIL OFL 1.1, see fonts/OFL.txt)
+├── fonts/             Noto Sans JP and Orbitron (SIL OFL 1.1, see fonts/OFL*.txt)
 └── scripts/
     ├── game.gd         match flow, player movement, weapons, bots, pickups, abilities, online protocol
     ├── world.gd        maps (arena, jungle, city), collision, jump pads, pickups

@@ -4,6 +4,8 @@ class_name Kit
 static var _mesh_cache := {}
 static var _fonts := {}
 static var font_file: FontFile = preload("res://fonts/NotoSansJP.ttf")
+static var display_file: FontFile = preload("res://fonts/Orbitron-VF.ttf")
+static var _display := {}
 
 
 static func font(weight: int = 400) -> Font:
@@ -13,6 +15,17 @@ static func font(weight: int = 400) -> Font:
 		f.variation_opentype = {TextServerManager.get_primary_interface().name_to_tag("wght"): weight}
 		_fonts[weight] = f
 	return _fonts[weight]
+
+
+## Orbitron (the original's display/HUD face); Japanese glyphs fall back to Noto Sans JP.
+static func display(weight: int = 700) -> Font:
+	if not _display.has(weight):
+		var f := FontVariation.new()
+		f.base_font = display_file
+		f.variation_opentype = {TextServerManager.get_primary_interface().name_to_tag("wght"): clampi(weight, 400, 900)}
+		f.fallbacks = [font(weight)]
+		_display[weight] = f
+	return _display[weight]
 
 
 ## MeshStandardMaterial({color, emissive, emissiveIntensity: emissive ? 1.6 : 0, roughness, metalness})

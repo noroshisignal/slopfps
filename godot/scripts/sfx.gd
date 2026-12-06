@@ -13,6 +13,13 @@ const SFX_ASSET_NAMES := {
 	"fleshHit": "flesh-hit", "headImpact": "head-impact", "metalHit": "metal-hit", "wallImpact": "wall-impact",
 	"ricochet": "ricochet", "reload": "reload", "casing": "casing", "explosion": "explosion", "hitmarker": "hitmarker",
 	"jetpack": "jetpack", "damageHit": "damageHit",
+	"footstepConcrete": "footsteps-concrete", "footstepGrass": "footsteps-grass",
+	"footstepGravel": "footsteps-gravel", "footstepMetal": "footsteps-metal",
+	"ambientMachinery": "ambient-machinery", "ambientWind": "ambient-wind",
+	"ambientCity": "ambient-city", "ambientForest": "ambient-forest",
+	"ambientBattlefield": "ambient-battlefield", "ambientRain": "ambient-rain",
+	"ambientCityTraffic": "ambient-city-traffic", "ambientBirds": "ambient-birds",
+	"ambientCrickets": "ambient-crickets",
 }
 const SFX_FALLBACK_URLS := {
 	"rifle": "https://sfxmint.com/dl/impact-gunshot-08.mp3",
@@ -29,7 +36,48 @@ const SFX_FALLBACK_URLS := {
 	"casing": "https://sfxmint.com/dl/bullet-casing-01.mp3",
 	"explosion": "https://sfxmint.com/dl/impact-explosion-02.mp3",
 	"hitmarker": "https://sfxmint.com/dl/hitmarker-01.mp3",
+	# External CC0 1.0 footstep samples and environmental beds from SFXMint.
+	"footstepConcrete": "https://sfxmint.com/dl/footsteps-single-12.mp3",
+	"footstepGrass": "https://sfxmint.com/dl/footsteps-single-01.mp3",
+	"footstepGravel": "https://sfxmint.com/dl/footsteps-single-16.mp3",
+	"footstepMetal": "https://sfxmint.com/dl/footsteps-single-17.mp3",
+	"ambientMachinery": "https://sfxmint.com/dl/factory-machinery-ambience-11.mp3",
+	"ambientWind": "https://sfxmint.com/dl/ambience-wind-58.mp3",
+	"ambientCity": "https://sfxmint.com/dl/city-night-ambience-01.mp3",
+	"ambientForest": "https://sfxmint.com/dl/ambience-forest-50.mp3",
+	# Additional CC0 ambience: battlefield wind/fire, heavy rain, city traffic and insects.
+	"ambientBattlefield": "https://sfxmint.com/dl/battlefield-ambience-04.mp3",
+	"ambientRain": "https://sfxmint.com/dl/ambience-rain-63.mp3",
+	"ambientCityTraffic": "https://sfxmint.com/dl/city-traffic-ambience-04.mp3",
+	"ambientBirds": "https://sfxmint.com/dl/ambience-forest-50.mp3",
+	"ambientCrickets": "https://sfxmint.com/dl/ambience-forest-23.mp3",
 }
+
+## Positional ambience per map: looping beds placed around the arena (world coordinates).
+const AMBIENT_PROFILES := {
+	"arena": [
+		{"key": "ambientMachinery", "pos": Vector3(-78, 7, -72), "volume": 0.23, "ref": 18.0},
+		{"key": "ambientMachinery", "pos": Vector3(76, 6, 70), "volume": 0.19, "ref": 18.0},
+		{"key": "ambientWind", "pos": Vector3(0, 17, -88), "volume": 0.17, "ref": 22.0},
+		{"key": "ambientBattlefield", "pos": Vector3(2, 5, 78), "volume": 0.12, "ref": 20.0},
+		{"key": "ambientRain", "pos": Vector3(-68, 13, 54), "volume": 0.065, "ref": 24.0},
+	],
+	"city": [
+		{"key": "ambientCity", "pos": Vector3(-78, 11, -70), "volume": 0.23, "ref": 18.0},
+		{"key": "ambientCity", "pos": Vector3(78, 9, 70), "volume": 0.17, "ref": 18.0},
+		{"key": "ambientCityTraffic", "pos": Vector3(0, 4, -86), "volume": 0.17, "ref": 22.0},
+		{"key": "ambientMachinery", "pos": Vector3(72, 7, -68), "volume": 0.11, "ref": 16.0},
+		{"key": "ambientRain", "pos": Vector3(-8, 16, 84), "volume": 0.075, "ref": 24.0},
+	],
+	"jungle": [
+		{"key": "ambientForest", "pos": Vector3(-76, 10, -68), "volume": 0.25, "ref": 20.0},
+		{"key": "ambientBirds", "pos": Vector3(72, 12, 67), "volume": 0.21, "ref": 18.0},
+		{"key": "ambientCrickets", "pos": Vector3(-6, 5, 84), "volume": 0.12, "ref": 16.0},
+		{"key": "ambientWind", "pos": Vector3(0, 19, -88), "volume": 0.14, "ref": 22.0},
+		{"key": "ambientRain", "pos": Vector3(76, 16, -64), "volume": 0.10, "ref": 24.0},
+	],
+}
+const SPATIAL_POOL := 16
 
 var started := false
 var _players: Array[AudioStreamPlayer] = []
@@ -42,6 +90,11 @@ var _last_headshot := -10.0
 var _footstep_side := 1.0
 var _remote_clock := {}
 var _load_started := false
+var _spatial: Array[AudioStreamPlayer3D] = []
+var _next_spatial := 0
+var _ambient: Array[AudioStreamPlayer3D] = []
+var _ambient_map := ""
+var _wanted_ambient := ""  # map whose ambience should play (set while a match runs)
 
 
 func _ready() -> void:
@@ -59,6 +112,12 @@ func _ready() -> void:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
 		_players.append(p)
+	for i in SPATIAL_POOL:
+		var p3 := AudioStreamPlayer3D.new()
+		p3.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+		p3.doppler_tracking = AudioStreamPlayer3D.DOPPLER_TRACKING_DISABLED
+		add_child(p3)
+		_spatial.append(p3)
 
 
 func now() -> float:
@@ -70,8 +129,9 @@ func audio() -> void:
 	if started:
 		return
 	started = true
-	_start_ambient()
 	_load_external()
+	if _wanted_ambient != "":
+		start_ambient(_wanted_ambient)
 
 
 func set_master_volume(volume: float) -> void:
@@ -100,6 +160,67 @@ func play_sfx(key: String, volume: float = 1.0, rate: float = 1.0) -> bool:
 	return true
 
 
+## Positional playback of a loaded sample (PannerNode equivalent, inverse distance model).
+func play_spatial(key: String, position: Vector3, volume: float = 1.0, rate: float = 1.0, ref_distance: float = 2.0, max_distance: float = 58.0) -> bool:
+	if not started or not _external.has(key):
+		return false
+	var p := _spatial[_next_spatial]
+	_next_spatial = (_next_spatial + 1) % SPATIAL_POOL
+	p.stream = _external[key]
+	p.global_position = position
+	p.unit_size = ref_distance
+	p.max_distance = max_distance
+	p.volume_db = linear_to_db(maxf(0.0001, volume))
+	p.pitch_scale = clampf(rate, 0.82, 1.22)
+	p.play()
+	return true
+
+
+func stop_ambient() -> void:
+	_wanted_ambient = ""
+	for p in _ambient:
+		var tw := p.create_tween()
+		tw.tween_property(p, "volume_db", -60.0, 0.4)
+		tw.tween_callback(p.queue_free)
+	_ambient.clear()
+	_ambient_map = ""
+
+
+## Looping positional beds for the map; retried whenever samples finish loading.
+func start_ambient(map: String) -> void:
+	_wanted_ambient = map
+	if not started or (_ambient_map == map and not _ambient.is_empty()):
+		return
+	for p in _ambient:
+		p.queue_free()
+	_ambient.clear()
+	for spec in AMBIENT_PROFILES.get(map, AMBIENT_PROFILES.arena):
+		var src: Variant = _external.get(spec.key)
+		if src == null:
+			continue
+		var stream: AudioStream = (src as AudioStream).duplicate()
+		if stream is AudioStreamMP3:
+			(stream as AudioStreamMP3).loop = true
+		elif stream is AudioStreamOggVorbis:
+			(stream as AudioStreamOggVorbis).loop = true
+		elif stream is AudioStreamWAV:
+			(stream as AudioStreamWAV).loop_mode = AudioStreamWAV.LOOP_FORWARD
+			(stream as AudioStreamWAV).loop_end = int((stream as AudioStreamWAV).get_length() * (stream as AudioStreamWAV).mix_rate)
+		var p := AudioStreamPlayer3D.new()
+		p.stream = stream
+		p.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+		p.unit_size = spec.ref
+		p.max_distance = 155.0
+		p.volume_db = -60.0
+		add_child(p)
+		p.global_position = spec.pos
+		p.play(randf() * stream.get_length() * 0.8)
+		var tw := p.create_tween()
+		tw.tween_property(p, "volume_db", linear_to_db(spec.volume), 2.8)
+		_ambient.append(p)
+	_ambient_map = map if not _ambient.is_empty() else ""
+
+
 func _cached(key: String, builder: Callable) -> AudioStreamWAV:
 	if not _cache.has(key):
 		_cache[key] = builder.call()
@@ -121,10 +242,11 @@ func shot(weapon: int, remote: bool = false, distance: float = 0.0) -> void:
 	var sniper := weapon == 3
 	var dist_gain := clampf(1.0 - distance / 95.0, 0.12, 0.78) if remote else 1.0
 	var key := ("distant" if remote else "sniper") if sniper else ("shotgun" if weapon == 1 else ("machineGun" if weapon == 0 else "rifle"))
-	var vol := dist_gain * (1.65 if sniper else 1.2) if remote else (3.8 if sniper else (2.2 if weapon == 0 else 2.6))
+	var shotgun_level := 0.27 if weapon == 1 else 1.0
+	var vol := (dist_gain * (1.65 if sniper else 1.2) if remote else (3.8 if sniper else (2.2 if weapon == 0 else 2.6))) * shotgun_level
 	if play_sfx(key, vol):
 		return
-	var gain := 0.68 if remote else 1.0
+	var gain := (0.68 if remote else 1.0) * shotgun_level
 	var base := 1.25 if weapon == 1 else (0.82 if weapon == 2 else (1.9 if sniper else 1.0))
 	var v: Array = [
 		{"w": "sawtooth", "t1": 0.41 if sniper else 0.125,
@@ -146,6 +268,23 @@ func remote_shot(id: String, w: int, distance: float) -> void:
 		return
 	_remote_clock[id] = t
 	shot(w, true, distance)
+
+
+## Positional bullet/knife impact at the struck point; falls back to the flat hit sound.
+func impact_at(position: Vector3, head: bool = false, shield: bool = false, volume: float = 0.62) -> void:
+	if not started:
+		return
+	var key := "metalHit" if shield else ("headImpact" if head else "fleshHit")
+	if play_spatial(key, position, volume * (1.08 if head else 1.0), 1.0, 1.6, 42.0):
+		return
+	hit(head, false)
+
+
+func wall_kick() -> void:
+	if not started:
+		return
+	_synth("wallKick", 0.25, [{"w": "triangle", "t1": 0.25, "f0": 180.0, "f1": 680.0, "fr": 0.075, "f2": 240.0, "fr2": 0.22,
+		"flt": "bp", "ff0": 520.0, "atk": 0.012, "g0": 0.085, "gr": 0.24}])
 
 
 func hit(head: bool = false, confirmed: bool = false) -> void:
@@ -300,12 +439,24 @@ func knife_slash(direction: float) -> void:
 	_synth("knife%d" % int(direction > 0.0), 0.18, [{"w": "sawtooth", "t1": 0.17, "f0": f, "f1": 145.0, "fr": 0.13, "flt": "hp", "ff0": 380.0, "g0": 0.045, "gr": 0.16}])
 
 
-func footstep(speed: float = 4.0, crouched: bool = false, volume: float = 1.0, pan: float = 0.0) -> void:
+## position: world position for positional samples (null = non-positional);
+## surface: grass / gravel / metal / concrete (picks the sample and its gain).
+func footstep(speed: float = 4.0, crouched: bool = false, volume: float = 1.0, pan: float = 0.0, position: Variant = null, surface: String = "concrete", listener_right: Vector3 = Vector3.RIGHT) -> void:
 	if not started:
 		return
 	var strength := clampf(volume, 0.0, 1.2) * (0.58 if crouched else 1.0) * clampf(0.72 + speed * 0.055, 0.72, 1.18)
 	var stereo := clampf(pan + _footstep_side * 0.045, -1.0, 1.0)
+	var side := _footstep_side
 	_footstep_side *= -1.0
+	var asset := {"grass": "footstepGrass", "gravel": "footstepGravel", "metal": "footstepMetal"}.get(surface, "footstepConcrete") as String
+	var surface_gain := {"grass": 1.55, "gravel": 0.82, "metal": 0.88}.get(surface, 1.45) as float
+	var sample_rate := clampf(0.93 + speed * 0.012 + randf_range(-0.035, 0.035), 0.88, 1.2)
+	if position is Vector3:
+		var step_pos: Vector3 = position + Vector3(0, 0.06, 0) + listener_right * side * 0.105
+		if play_spatial(asset, step_pos, strength * surface_gain, sample_rate, 1.65, 48.0):
+			return
+	if play_sfx(asset, strength * surface_gain, sample_rate):
+		return
 	var rate := snappedf(clampf(0.82 + speed * 0.045, 0.85, 1.28), 0.04)
 	var band := 230.0 if crouched else (520.0 if speed > 6.0 else 360.0)
 	var qpan := snappedf(stereo, 0.1)
@@ -314,21 +465,6 @@ func footstep(speed: float = 4.0, crouched: bool = false, volume: float = 1.0, p
 		{"w": "noise", "rate": rate, "t1": 0.095, "flt": "bp", "ff0": band, "q": 0.72, "g0": 0.047, "atk": 0.012, "gr": 0.092},
 		{"w": "sine", "t1": 0.125, "f0": 76.0 if crouched else 94.0, "f1": 38.0 if crouched else 43.0, "fr": 0.105, "flt": "lp", "ff0": 190.0, "g0": 0.052, "atk": 0.008, "gr": 0.12},
 	], strength, qpan)
-
-
-func _start_ambient() -> void:
-	# 48 Hz + 73 Hz both complete whole cycles in one second, so a 1 s buffer loops seamlessly.
-	var s := _render([
-		{"w": "sine", "t1": 1.0, "f0": 48.0, "flt": "lp", "ff0": 110.0, "g0": 0.11 * 0.18, "g1": 0.11 * 0.18},
-		{"w": "triangle", "t1": 1.0, "f0": 73.0, "g0": 0.018 * 0.18, "g1": 0.018 * 0.18},
-	], 1.0 - 1.0 / RATE, INF)
-	s.loop_mode = AudioStreamWAV.LOOP_FORWARD
-	s.loop_begin = 0
-	s.loop_end = RATE - 1
-	var p := AudioStreamPlayer.new()
-	p.stream = s
-	add_child(p)
-	p.play()
 
 
 # ---------------------------------------------------------------- offline voice renderer
@@ -385,6 +521,8 @@ func _render_voice(mix: PackedFloat32Array, v: Dictionary) -> void:
 	var q: float = v.get("q", -1.0)
 	var rate: float = v.get("rate", 1.0)
 	var loop: bool = v.get("loop", false)
+	var f2: float = v.get("f2", 0.0)
+	var fr2: float = v.get("fr2", fr)
 	var src: PackedFloat32Array = _xnoise if wave == "xnoise" else _noise
 	var i0 := int(t0 * RATE)
 	var i1 := mini(int(t1 * RATE), mix.size())
@@ -416,6 +554,8 @@ func _render_voice(mix: PackedFloat32Array, v: Dictionary) -> void:
 			npos += rate
 		else:
 			var f := _exp_ramp(f0, f1, t0, fr, t) if f1 != f0 else f0
+			if f2 > 0.0 and t > fr:
+				f = _exp_ramp(f1, f2, fr, fr2, t)  # optional second frequency ramp
 			phase = fmod(phase + f / RATE, 1.0)
 			match wave:
 				"sine":
@@ -500,6 +640,9 @@ func _load_key(key: String, base: String, manifest: Dictionary) -> void:
 		var stream := _decode(url, r[1])
 		if stream:
 			_external[key] = stream
+			if str(key).begins_with("ambient") and _wanted_ambient != "":
+				_ambient_map = ""  # rebuild with the newly loaded layer
+				start_ambient(_wanted_ambient)
 			return
 
 

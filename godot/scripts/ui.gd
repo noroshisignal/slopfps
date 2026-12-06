@@ -66,6 +66,7 @@ var kill_title: Label
 var kill_sub: Label
 var headshot_banner: Control
 var death_overlay: Control
+var death_status: Label
 var match_title: Label
 var match_sub: Label
 var match_message: Label
@@ -98,12 +99,12 @@ static func sb(bg: Color, border: Color = Color(0, 0, 0, 0), bw: int = 1, pad: V
 	return s
 
 
-static func lbl(text: String, size: int, color: Color = WHITE, weight: int = 400) -> Label:
+static func lbl(text: String, size: int, color: Color = WHITE, weight: int = 400, disp: bool = false) -> Label:
 	var l := Label.new()
 	l.text = text
 	l.add_theme_font_size_override("font_size", size)
 	l.add_theme_color_override("font_color", color)
-	l.add_theme_font_override("font", Kit.font(weight))
+	l.add_theme_font_override("font", Kit.display(weight) if disp else Kit.font(weight))
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return l
 
@@ -224,13 +225,13 @@ func _build_menu() -> void:
 	menu_grid.add_child(hero_wrap)
 	var hero := vbox(14)
 	hero_wrap.add_child(hero)
-	hero.add_child(lbl("SLOPSHOOTER // ARENA FPS", 11, LIME, 700))
+	hero.add_child(lbl("SLOPSHOOTER // ARENA FPS", 11, LIME, 700, true))
 	var brand := RichTextLabel.new()
 	brand.bbcode_enabled = true
 	brand.fit_content = true
 	brand.scroll_active = false
 	brand.autowrap_mode = TextServer.AUTOWRAP_OFF
-	brand.add_theme_font_override("normal_font", Kit.font(900))
+	brand.add_theme_font_override("normal_font", Kit.display(900))
 	brand.add_theme_font_size_override("normal_font_size", 64)
 	brand.add_theme_constant_override("line_separation", -14)
 	brand.text = "SLOP\n[color=#55f1ff]SHOOTER[/color]"
@@ -242,7 +243,7 @@ func _build_menu() -> void:
 	chips.add_theme_constant_override("v_separation", 6)
 	for t in ["ARENA FPS", "CLASSIC ARENA", "JETPACK", "6 PLAYER FFA", "ONLINE P2P"]:
 		var chip := panel(sb(Color(0.32, 0.91, 1.0, 0.045), Color(0.34, 0.91, 1.0, 0.27), 1, Vector4(10, 6, 10, 6)))
-		chip.add_child(lbl(t, 10, Color("#a9f7ff"), 600))
+		chip.add_child(lbl(t, 10, Color("#a9f7ff"), 600, true))
 		chips.add_child(chip)
 	hero.add_child(chips)
 
@@ -251,7 +252,7 @@ func _build_menu() -> void:
 	menu_grid.add_child(right_wrap)
 	var right := vbox(9)
 	right_wrap.add_child(right)
-	right.add_child(lbl("SELECT DEPLOYMENT", 10, CYAN, 700))
+	right.add_child(lbl("SELECT DEPLOYMENT", 10, CYAN, 700, true))
 	right.add_child(_action("BOT ARENA", "元のアリーナ / AI 5体と戦う", "›", true, func() -> void: game.on_solo()))
 	right.add_child(_action("CREATE ONLINE ROOM", "最大6人のルームを作成 / 参加者5人まで", "+", false, func() -> void: game.on_host()))
 	var join_row := hbox(8)
@@ -278,17 +279,17 @@ func _build_menu() -> void:
 	div.color = Color(0.33, 0.92, 1.0, 0.18)
 	div.custom_minimum_size.y = 1
 	right.add_child(div)
-	right.add_child(lbl("COMBAT CONTROLS", 10, CYAN, 700))
+	right.add_child(lbl("COMBAT CONTROLS", 10, CYAN, 700, true))
 	var controls := GridContainer.new()
 	controls.columns = 2
 	controls.add_theme_constant_override("h_separation", 8)
 	controls.add_theme_constant_override("v_separation", 8)
-	for pair in [["W A S D", "移動"], ["SHIFT", "ダッシュ"], ["SPACE ×2", "JUMP / JETPACK (2 CHARGES)"], ["MOUSE", "照準"], ["左クリック", "射撃 / ナイフは左スラッシュ"], ["R", "リロード"], ["1 KNIFE / 2-5 GUNS", "武器切替"], ["C", "しゃがみ切替"], ["Q", "シールド"], ["F", "ショックウェーブ / 3秒CD"], ["E", "空中停止 / 長押し最大2秒"], ["右クリック", "ADS / ナイフは右スラッシュ"], ["F1", "設定 / ESC 一時停止"]]:
+	for pair in [["W A S D", "移動"], ["SHIFT", "入力方向へブースト / 2秒CD (押し続けでダッシュ)"], ["SPACE ×2", "JUMP / 真上にダブルジャンプ (着地で回復)"], ["MOUSE", "照準"], ["左クリック", "射撃 / ナイフは左スラッシュ"], ["R", "リロード"], ["1 KNIFE / 2-5 GUNS", "武器切替"], ["C", "しゃがみ切替"], ["Q", "シールド"], ["F", "ショックウェーブ / 3秒CD"], ["E", "空中停止 / 長押し最大2秒"], ["右クリック", "ADS / ナイフは右スラッシュ"], ["F1", "設定 / ESC 一時停止"]]:
 		var cell := panel(sb(Color(1, 1, 1, 0.024), Color(1, 1, 1, 0.05), 1, Vector4(9, 6, 9, 6)))
 		cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var row := hbox(5)
 		var key := panel(sb(Color("#26334a"), Color("#526078"), 1, Vector4(6, 1, 6, 1), 4))
-		key.add_child(lbl(pair[0], 10, Color.WHITE, 700))
+		key.add_child(lbl(pair[0], 10, Color.WHITE, 700, true))
 		row.add_child(key)
 		var desc := lbl(pair[1], 11, Color("#9db1c8"))
 		desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -319,7 +320,7 @@ func _action(title: String, sub: String, arrow: String, primary: bool, cb: Calla
 	col.add_child(lbl(title, 14, Color.WHITE, 800))
 	col.add_child(lbl(sub, 11, Color("#9bb4c9")))
 	row.add_child(col)
-	var a := lbl(arrow, 22, CYAN, 700)
+	var a := lbl(arrow, 22, CYAN, 700, true)
 	a.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(a)
 	b.add_child(row)
@@ -349,7 +350,7 @@ func _build_hub() -> void:
 	row.add_child(side)
 	var side_box := vbox(8)
 	side.add_child(side_box)
-	side_box.add_child(lbl("SLOPSHOOTER", 14, CYAN, 900))
+	side_box.add_child(lbl("SLOPSHOOTER", 14, CYAN, 900, true))
 	for tab in [["profile", "OPERATIVE"], ["settings", "SETTINGS"]]:
 		var b := btn(tab[1], false, 11)
 		b.pressed.connect(func() -> void: render_hub(tab[0]))
@@ -363,8 +364,8 @@ func _build_hub() -> void:
 	var top := hbox(10)
 	var titles := vbox(2)
 	titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	titles.add_child(lbl("SLOPSHOOTER // CONTROL PANEL", 10, CYAN, 700))
-	hub_heading = lbl("CONTROL SETTINGS", 24, Color.WHITE, 900)
+	titles.add_child(lbl("SLOPSHOOTER // CONTROL PANEL", 10, CYAN, 700, true))
+	hub_heading = lbl("CONTROL SETTINGS", 24, Color.WHITE, 900, true)
 	titles.add_child(hub_heading)
 	top.add_child(titles)
 	hub_close = btn("CLOSE ✕", false, 11)
@@ -385,7 +386,7 @@ func _card(title: String) -> VBoxContainer:
 	c.mouse_filter = Control.MOUSE_FILTER_PASS
 	var v := vbox(9)
 	c.add_child(v)
-	v.add_child(lbl(title, 12, CYAN, 800))
+	v.add_child(lbl(title, 12, CYAN, 800, true))
 	return v
 
 
@@ -544,11 +545,11 @@ func _build_hud() -> void:
 	var vit := panel(box_style)
 	var vv := vbox(2)
 	vit.add_child(vv)
-	vv.add_child(lbl("VITALS", 9, Color("#8aa9bd"), 700))
+	vv.add_child(lbl("VITALS", 9, Color("#8aa9bd"), 700, true))
 	var hp_row := hbox(2)
-	hp = lbl("100", 23, Color.WHITE, 800)
+	hp = lbl("100", 23, Color.WHITE, 800, true)
 	hp_row.add_child(hp)
-	hp_max = lbl(" / 100", 12, Color("#7f9ab0"), 700)
+	hp_max = lbl(" / 100", 12, Color("#7f9ab0"), 700, true)
 	hp_max.size_flags_vertical = Control.SIZE_SHRINK_END
 	hp_row.add_child(hp_max)
 	vv.add_child(hp_row)
@@ -565,13 +566,13 @@ func _build_hud() -> void:
 	# Timer / mode
 	var mid := vbox(1)
 	mid.alignment = BoxContainer.ALIGNMENT_CENTER
-	timer = lbl("04:00", 19, Color.WHITE, 700)
+	timer = lbl("04:00", 19, Color.WHITE, 700, true)
 	timer.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mid.add_child(timer)
-	mode_label = lbl("BOT ARENA", 9, CYAN, 700)
+	mode_label = lbl("BOT ARENA", 9, CYAN, 700, true)
 	mode_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mid.add_child(mode_label)
-	room_label = lbl("", 9, Color("#d5ff75"), 700)
+	room_label = lbl("", 9, Color("#d5ff75"), 700, true)
 	room_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mid.add_child(room_label)
 	hud.add_child(mid)
@@ -582,8 +583,8 @@ func _build_hud() -> void:
 		var b := panel(box_style)
 		var bv := vbox(2)
 		b.add_child(bv)
-		bv.add_child(lbl(pair[0], 9, Color("#8aa9bd"), 700))
-		var v := lbl(pair[1], 23, CYAN if pair[2] else Color.WHITE, 800)
+		bv.add_child(lbl(pair[0], 9, Color("#8aa9bd"), 700, true))
+		var v := lbl(pair[1], 23, CYAN if pair[2] else Color.WHITE, 800, true)
 		bv.add_child(v)
 		right.add_child(b)
 		if pair[2]:
@@ -598,10 +599,10 @@ func _build_hud() -> void:
 	var scv := vbox(2)
 	sc.add_child(scv)
 	var head := hbox(4)
-	var ht := lbl("ARENA ROSTER", 9, Color("#75eaff"), 700)
+	var ht := lbl("ARENA ROSTER", 9, Color("#75eaff"), 700, true)
 	ht.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(ht)
-	player_count = lbl("1/6", 9, Color("#d5ff75"), 700)
+	player_count = lbl("1/6", 9, Color("#d5ff75"), 700, true)
 	head.add_child(player_count)
 	scv.add_child(head)
 	player_rows = vbox(0)
@@ -619,10 +620,10 @@ func _build_hud() -> void:
 	for pair in [["STREAK", "0"], ["DAMAGE", "0"], ["CROUCH", "OFF"], ["SPEED", "1.5X"]]:
 		var p := panel(pill_style)
 		var r := hbox(6)
-		var l := lbl(pair[0], 10, Color.WHITE, 700)
+		var l := lbl(pair[0], 10, Color.WHITE, 700, true)
 		l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		r.add_child(l)
-		var v := lbl(pair[1], 15, LIME, 800)
+		var v := lbl(pair[1], 15, LIME, 800, true)
 		r.add_child(v)
 		p.add_child(r)
 		pills.add_child(p)
@@ -642,21 +643,21 @@ func _build_hud() -> void:
 	# Ammo
 	ammo_box = vbox(4)
 	ammo_box.alignment = BoxContainer.ALIGNMENT_END
-	weapon_name = lbl("VULCAN HYPER-MG", 10, CYAN, 700)
+	weapon_name = lbl("VULCAN HYPER-MG", 10, CYAN, 700, true)
 	weapon_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	ammo_box.add_child(weapon_name)
 	var am := hbox(4)
 	am.alignment = BoxContainer.ALIGNMENT_END
-	mag = lbl("160", 58, Color.WHITE, 900)
+	mag = lbl("160", 58, Color.WHITE, 900, true)
 	am.add_child(mag)
-	var slash := lbl(" /", 20, Color("#7891aa"), 700)
+	var slash := lbl(" /", 20, Color("#7891aa"), 700, true)
 	slash.size_flags_vertical = Control.SIZE_SHRINK_END
 	am.add_child(slash)
-	reserve = lbl("640", 20, Color("#7891aa"), 700)
+	reserve = lbl("640", 20, Color("#7891aa"), 700, true)
 	reserve.size_flags_vertical = Control.SIZE_SHRINK_END
 	am.add_child(reserve)
 	ammo_box.add_child(am)
-	ammo_sub = lbl("AUTO FIRE // 960 RPM", 12, Color("#9ab0c8"), 700)
+	ammo_sub = lbl("AUTO FIRE // 960 RPM", 12, Color("#9ab0c8"), 700, true)
 	ammo_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	ammo_box.add_child(ammo_sub)
 	for l in [weapon_name, mag, reserve, ammo_sub]:
@@ -669,8 +670,8 @@ func _build_hud() -> void:
 	for pair in [["Q SHIELD", "shield"], ["F SHOCKWAVE", "shock"], ["E AIR BRAKE", "brake"]]:
 		var p := panel(sb(Color(0.027, 0.067, 0.114, 0.87), Color(0.4, 0.92, 1.0, 0.33), 1, Vector4(10, 7, 10, 7)))
 		var r := hbox(5)
-		r.add_child(lbl(pair[0], 9, WHITE, 700))
-		var st := lbl("READY", 9, LIME, 700)
+		r.add_child(lbl(pair[0], 9, WHITE, 700, true))
+		var st := lbl("READY", 9, LIME, 700, true)
 		r.add_child(st)
 		p.add_child(r)
 		ability_hud.add_child(p)
@@ -720,12 +721,12 @@ func _build_hud() -> void:
 	top_line.color = Color("#ff5baf")
 	top_line.custom_minimum_size.y = 1
 	kb.add_child(top_line)
-	kill_title = lbl("ELIMINATION", 42, Color.WHITE, 900)
+	kill_title = lbl("ELIMINATION", 42, Color.WHITE, 900, true)
 	kill_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	kill_title.add_theme_color_override("font_shadow_color", Color(1, 0.24, 0.62, 0.7))
 	kill_title.add_theme_constant_override("shadow_outline_size", 8)
 	kb.add_child(kill_title)
-	kill_sub = lbl("CONFIRMED", 10, LIME, 800)
+	kill_sub = lbl("CONFIRMED", 10, LIME, 800, true)
 	kill_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	kb.add_child(kill_sub)
 	var bot_line := ColorRect.new()
@@ -740,7 +741,7 @@ func _build_hud() -> void:
 	var hb := vbox(2)
 	headshot_banner.add_child(hb)
 	for item in [["PRECISION HIT", 10, Color("#ffe27a"), 800], ["HEADSHOT", 54, Color("#ffe27a"), 900], ["CRITICAL DAMAGE", 9, Color.WHITE, 700]]:
-		var l := lbl(item[0], item[1], item[2], item[3])
+		var l := lbl(item[0], item[1], item[2], item[3], true)
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		hb.add_child(l)
 	headshot_banner.modulate.a = 0.0
@@ -754,14 +755,15 @@ func _build_hud() -> void:
 	dc.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	death_overlay.add_child(dc)
 	var dv := vbox(12)
-	var dl := lbl("ELIMINATED", 64, Color("#ff477e"), 900)
+	var dl := lbl("ELIMINATED", 64, Color("#ff477e"), 900, true)
 	dl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	dl.add_theme_color_override("font_shadow_color", Color(1, 0.15, 0.42, 0.6))
 	dl.add_theme_constant_override("shadow_outline_size", 14)
 	dv.add_child(dl)
-	var ds := lbl("再出撃準備中...", 12, Color("#e9d6e4"), 600)
+	var ds := lbl("KILLCAM // 再出撃準備中...", 12, Color("#e9d6e4"), 600)
 	ds.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	dv.add_child(ds)
+	death_status = ds
 	dc.add_child(dv)
 	hud.add_child(death_overlay)
 
@@ -780,7 +782,7 @@ func _build_pause() -> void:
 	c.add_child(box)
 	var v := vbox(10)
 	box.add_child(v)
-	var t := lbl("PAUSED", 24, CYAN, 800)
+	var t := lbl("PAUSED", 24, CYAN, 800, true)
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(t)
 	var s := lbl("ESCで再開できます", 12, Color("#8ba4bc"))
@@ -806,13 +808,13 @@ func _build_match_end() -> void:
 	c.add_child(card)
 	var v := vbox(8)
 	card.add_child(v)
-	var kick := lbl("SLOPSHOOTER // ROUND COMPLETE", 10, LIME, 700)
+	var kick := lbl("SLOPSHOOTER // ROUND COMPLETE", 10, LIME, 700, true)
 	kick.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(kick)
-	match_title = lbl("MATCH COMPLETE", 44, Color.WHITE, 900)
+	match_title = lbl("MATCH COMPLETE", 44, Color.WHITE, 900, true)
 	match_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(match_title)
-	match_sub = lbl("RESULT CONFIRMED", 11, CYAN, 700)
+	match_sub = lbl("RESULT CONFIRMED", 11, CYAN, 700, true)
 	match_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(match_sub)
 	match_message = lbl("次のラウンドを開始できます。", 12, Color("#9db1c8"))
@@ -892,7 +894,7 @@ func feed(text: String, own_name: String) -> void:
 			border = Color("#ff526d")
 		r.add_child(lbl(killer, 11, Color("#d9ff8e") if self_kill else WHITE, 700))
 		var verb := panel(sb(Color(0.79, 1, 0.41, 0.08) if self_kill else Color(1, 1, 1, 0.05), Color(0.79, 1, 0.41, 0.27) if self_kill else Color(1, 1, 1, 0.12), 1, Vector4(5, 0, 5, 0)))
-		verb.add_child(lbl("ELIM", 9, Color("#d9ff8e") if self_kill else Color("#9db1c8"), 800))
+		verb.add_child(lbl("ELIM", 9, Color("#d9ff8e") if self_kill else Color("#9db1c8"), 800, true))
 		r.add_child(verb)
 		r.add_child(lbl(victim, 11, Color("#ff7890") if self_death else Color("#ffcedd"), 700))
 	else:
@@ -956,11 +958,11 @@ func render_scoreboard(rows: Array, count_text: String) -> void:
 		dot.custom_minimum_size = Vector2(7, 7)
 		dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		r.add_child(dot)
-		var n := lbl(row.name, 10, Color("#c8d9e9"), 600)
+		var n := lbl(row.name, 10, Color("#c8d9e9"), 600, true)
 		n.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		n.clip_text = true
 		r.add_child(n)
-		r.add_child(lbl(row.score, 10, Color("#d5ff75"), 700))
+		r.add_child(lbl(row.score, 10, Color("#d5ff75"), 700, true))
 		player_rows.add_child(r)
 
 

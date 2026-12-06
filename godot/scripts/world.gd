@@ -90,6 +90,22 @@ func move_actor(pos: Vector3, vel: Vector3, dt: float, r: float = 0.48, height: 
 	return [pos, vel]
 
 
+## Footstep material under a position, mirroring the original's per-mesh footstepSurface tags:
+## ground (jungle grass / gravel path, city concrete, arena metal), jungle bridges (metal)
+## and boxes (jungle gravel, city concrete, arena metal).
+func footstep_surface(pos: Vector3) -> String:
+	var ss := stage_scale
+	if active_map == "jungle":
+		for bx in [-5.0, 5.0]:
+			if absf(pos.x - bx * ss) <= 1.6 * ss and absf(pos.z) <= 9.0 * ss and pos.y > 0.2 and pos.y < 1.4:
+				return "metal"
+	if pos.y > 0.25:
+		return "gravel" if active_map == "jungle" else ("concrete" if active_map == "city" else "metal")
+	if active_map == "jungle":
+		return "gravel" if absf(pos.x) <= 8.5 * ss else "grass"
+	return "concrete" if active_map == "city" else "metal"
+
+
 func landing_height(x: float, z: float, previous_y: float, next_y: float, r: float = 0.48) -> float:
 	var floor_y := 0.0
 	for s in platforms:
