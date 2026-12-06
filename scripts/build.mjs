@@ -1,32 +1,30 @@
-// Builds the site as two files: dist/index.html (markup, CSS and the wasm-bindgen
-// glue inlined) and dist/slop_sim_bg.wasm.
-//   node scripts/build.mjs          release build
-//   node scripts/build.mjs --dev    debug build
+// Exports the Godot project (godot/) for the web into dist/.
+//   node scripts/build.mjs           release export
+//   node scripts/build.mjs --debug   debug export
+// Godot 4.7.2 with web export templates is required. The binary is taken from $GODOT,
+// otherwise `godot` on PATH (or the WinGet install on Windows).
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findGodot } from './godot.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const dev = process.argv.includes('--dev');
-const pkg = join(root, 'crates', 'slop-sim', 'pkg');
+const debug = process.argv.includes('--debug');
+const project = join(root, 'godot');
 const dist = join(root, 'dist');
 
-execFileSync(
-  'wasm-pack',
-  ['build', 'crates/slop-sim', '--target', 'no-modules', '--out-dir', 'pkg', '--out-name', 'slop_sim', '--no-typescript', '--no-pack', '--no-opt', dev ? '--dev' : '--release'],
-  { cwd: root, stdio: 'inherit' },
-);
+const godot = findGodot();
+const run = (args) => execFileSync(godot, ['--headless', '--path', project, ...args], { stdio: 'inherit' });
 
-const glue = readFileSync(join(pkg, 'slop_sim.js'), 'utf8').replace(/<\/script/gi, '<\\/script');
-const page = readFileSync(join(root, 'index.html'), 'utf8');
-const marker = '/*@@WASM_GLUE@@*/';
-if (!page.includes(marker)) throw new Error(`index.html is missing ${marker}`);
+// A fresh checkout has no .godot/ import cache yet; importing first makes the export reliable.
+if (!existsSync(join(project, '.godot', 'imported'))) run(['--import']);
 
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist, { recursive: true });
-writeFileSync(join(dist, 'index.html'), page.replace(marker, () => glue));
-copyFileSync(join(pkg, 'slop_sim_bg.wasm'), join(dist, 'slop_sim_bg.wasm'));
+run([debug ? '--export-debug' : '--export-release', 'Web', join(dist, 'index.html')]);
+if (!existsSync(join(dist, 'index.wasm'))) throw new Error('Godot export did not produce dist/index.wasm');
+
 // Optional locally downloaded sound effects (see public/Assets/audio/README.md).
 const audioSrc = join(root, 'public', 'Assets', 'audio');
 if (existsSync(join(audioSrc, 'manifest.json'))) {
@@ -36,4 +34,4 @@ if (existsSync(join(audioSrc, 'manifest.json'))) {
     copyFileSync(join(audioSrc, f), join(audioDst, f));
   }
 }
-console.log(`built dist/index.html + dist/slop_sim_bg.wasm (${dev ? 'dev' : 'release'})`);
+console.log(`exported dist/ (${debug ? 'debug' : 'release'})`);
