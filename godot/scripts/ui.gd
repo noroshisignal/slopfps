@@ -37,6 +37,7 @@ var mode_label: Label
 var room_label: Label
 var kills: Label
 var ping: Label
+var fps_label: Label
 var player_count: Label
 var player_rows: VBoxContainer
 var feed_box: VBoxContainer
@@ -302,7 +303,7 @@ func _build_menu() -> void:
 	controls.columns = 2
 	controls.add_theme_constant_override("h_separation", 8)
 	controls.add_theme_constant_override("v_separation", 8)
-	for pair in [["W A S D", "移動"], ["SHIFT", "視点基準の入力方向へブースト (上を向くと上昇) / 2秒CD"], ["SPACE", "ジャンプ / 空中でもう一度押すと真上にダブルジャンプ (着地で回復)"], ["MOUSE", "照準"], ["左クリック", "射撃 / ナイフは左スラッシュ"], ["R", "リロード"], ["1 KNIFE / 2-5 GUNS", "武器切替"], ["C", "しゃがみ切替"], ["Q", "シールド"], ["F", "ショックウェーブ / 3秒CD"], ["E", "空中停止 / 長押し最大2秒"], ["右クリック", "ADS / ナイフは右スラッシュ"], ["F1", "設定 / ESC 一時停止"], ["H", "変なダンスエモート"]]:
+	for pair in [["W A S D", "移動"], ["SHIFT", "視点基準の入力方向へブースト (上を向くと上昇) / 2秒CD"], ["SPACE", "ジャンプ / 空中でもう一度押すと真上にダブルジャンプ (着地で回復)"], ["MOUSE", "照準"], ["左クリック", "射撃 / ナイフは左スラッシュ"], ["R", "リロード"], ["1 KNIFE / 2-5 GUNS", "武器切替"], ["C", "しゃがみ切替"], ["Q", "シールド"], ["F", "ショックウェーブ / 3秒CD"], ["E", "空中停止 / 長押し最大2秒"], ["右クリック", "ADS / ナイフは右スラッシュ"], ["F1", "設定 / ESC 一時停止"], ["F3", "FPS表示の切替"], ["H", "変なダンスエモート"]]:
 		var cell := panel(sb(Color(1, 1, 1, 0.024), Color(1, 1, 1, 0.05), 1, Vector4(9, 6, 9, 6)))
 		cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var row := hbox(5)
@@ -544,10 +545,14 @@ func render_hub(tab: String) -> void:
 			fps_idx = i
 	var fps := _select(fps_names, fps_idx)
 	_row(gs, "FPS LIMIT", fps)
+	var show_fps := CheckButton.new()
+	show_fps.text = "F3"
+	show_fps.button_pressed = bool(p.get("showFps", false))
+	_row(gs, "SHOW FPS", show_fps)
 	var apply := btn("APPLY SETTINGS", true)
 	apply.pressed.connect(func() -> void:
 		game.apply_settings({"map": Defs.MAPS[map_sel.selected], "sensitivity": sens.value, "sniperSensitivity": snip.value,
-			"volume": vol.value, "quality": Defs.QUALITIES[qual.selected], "fpsLimit": Defs.FPS_OPTIONS[fps.selected][0]}))
+			"volume": vol.value, "quality": Defs.QUALITIES[qual.selected], "fpsLimit": Defs.FPS_OPTIONS[fps.selected][0], "showFps": show_fps.button_pressed}))
 	gs.add_child(apply)
 
 
@@ -611,9 +616,17 @@ func _build_hud() -> void:
 			ping = v
 	hud.add_child(right)
 	_pin(right, Control.PRESET_TOP_RIGHT, Vector2(-18, 18))
+	# FPS counter (Settings > SHOW FPS, or F3)
+	fps_label = lbl("-- FPS", 11, LIME, 700, true)
+	fps_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	fps_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+	fps_label.add_theme_constant_override("shadow_outline_size", 4)
+	fps_label.visible = false
+	hud.add_child(fps_label)
+	_pin(fps_label, Control.PRESET_TOP_RIGHT, Vector2(-20, 84))
 	# Scoreboard
 	var sc := panel(sb(Color(0.016, 0.04, 0.086, 0.78), Color(0.41, 0.94, 1.0, 0.2), 1, Vector4(10, 8, 10, 8)))
-	sc.custom_minimum_size.x = 188
+	sc.custom_minimum_size.x = 320
 	var scv := vbox(2)
 	sc.add_child(scv)
 	var head := hbox(4)
@@ -626,7 +639,7 @@ func _build_hud() -> void:
 	player_rows = vbox(0)
 	scv.add_child(player_rows)
 	hud.add_child(sc)
-	_place(sc, Control.PRESET_TOP_LEFT, Vector2(18, 104))
+	_pin(sc, Control.PRESET_CENTER, Vector2.ZERO)  # centred overlay while Tab is held
 	scoreboard_panel = sc
 	sc.visible = false  # shown only while Tab is held
 	# Emote status chip (bottom centre)

@@ -20,6 +20,7 @@ var autotest := false
 var _perf_on := false
 var _perf_t := 0.0
 var _perf_us := {}
+var _dbg_query := ""  # e.g. ?perf&nolights&nomsaa&nooutline&nofog&nobots&nomap
 var _autotest_t := 0.0
 
 # viewmodel
@@ -181,6 +182,7 @@ func elapsed() -> float:
 func _ready() -> void:
 	if OS.has_feature("web"):
 		_perf_on = bool(JavaScriptBridge.eval("location.search.indexOf('perf')>=0", true))
+		_dbg_query = str(JavaScriptBridge.eval("location.search", true))
 	autotest = OS.get_cmdline_user_args().has("--autotest")
 	profile = ProfileStore.load_profile()
 	selected_map = profile.selectedMap
@@ -247,6 +249,8 @@ func _ready() -> void:
 	if autotest:
 		print("[autotest] starting solo match")
 		on_solo()
+	elif _perf_on and _dbg_query.contains("go"):
+		on_solo()  # ?perf&go: jump straight into a bot match for measuring
 
 
 ## The Compatibility renderer compiles each material variant the first time it is drawn,
@@ -293,6 +297,43 @@ func warm_shaders() -> void:
 	holder.queue_free()
 
 
+## Profiling switches for the web build (only with ?perf): strip features to find the cost.
+func _apply_debug_toggles() -> void:
+	if not _perf_on:
+		return
+	var q := _dbg_query
+	if q.contains("nomsaa"):
+		get_viewport().msaa_3d = Viewport.MSAA_DISABLED
+	if q.contains("nofog"):
+		env.fog_enabled = false
+	if q.contains("half"):
+		get_viewport().scaling_3d_scale = 0.5
+	if q.contains("notone"):
+		env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	if q.contains("noui"):
+		ui.visible = false
+	var stack: Array[Node] = [self]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for c in n.get_children():
+			stack.append(c)
+		if q.contains("nolights") and n is OmniLight3D:
+			(n as OmniLight3D).visible = false
+		if q.contains("nooutline") and n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			if mi.mesh:
+				for i in mi.mesh.get_surface_count():
+					var m := mi.get_active_material(i)
+					if m is BaseMaterial3D and (m as BaseMaterial3D).next_pass:
+						(m as BaseMaterial3D).next_pass = null
+	if q.contains("nobots"):
+		for b in bots:
+			(b.group as Node3D).visible = false
+	if q.contains("nomap"):
+		world.map_root.visible = false
+	print("[perf] toggles: ", q)
+
+
 static func _material_key(m: Material) -> String:
 	if m is BaseMaterial3D:
 		var b := m as BaseMaterial3D
@@ -306,10 +347,11 @@ func apply_graphics_settings() -> void:
 	var q: String = profile.quality
 	var vp := get_viewport()
 	var scale: float = {"low": 0.72, "medium": 0.88, "high": 1.0, "ultra": 1.2}.get(q, 0.88)
-	# The web canvas is sized in device pixels; the original caps its pixel ratio at 1.35,
-	# so on high-DPI screens render the 3D view at (min(dpr * scale, 1.35) / dpr).
-	var dpr := maxf(1.0, DisplayServer.screen_get_scale()) if OS.has_feature("web") else 1.0
-	vp.scaling_3d_scale = clampf(minf(dpr * scale, 1.35) / dpr, 0.35, 1.35)
+	# On the web any 3D scale other than 1.0 makes the Compatibility renderer upscale the
+	# depth/stencil buffer with a scaled blitFramebuffer, which ANGLE emulates very slowly
+	# (~17 ms/frame at 1440p, more than the whole 3D pass). Render 3D at the canvas size
+	# instead; the page caps devicePixelRatio at 1.35 like the original (export head_include).
+	vp.scaling_3d_scale = 1.0 if OS.has_feature("web") else scale
 	vp.msaa_3d = Viewport.MSAA_DISABLED if q == "low" else Viewport.MSAA_2X
 	key_light.shadow_enabled = q == "ultra"
 	env.tonemap_exposure = 1.05 if q == "low" else (1.28 if q == "ultra" else 1.18)
@@ -644,6 +686,8 @@ func start_game(next_mode: String) -> void:
 	ui.overlay.crosshair_visible = true
 	apply_graphics_settings()
 	warm_shaders()
+	_apply_debug_toggles()
+	_apply_debug_toggles()
 	sfx.audio()
 	sfx.start_ambient(active_map)
 	_clock_start = clock_now()
@@ -1074,6 +1118,13 @@ func _key_event(e: InputEventKey) -> void:
 		return
 	if code == KEY_F1:
 		open_hub("settings")
+		get_viewport().set_input_as_handled()
+		return
+	if code == KEY_F3 and not e.echo:
+		profile.showFps = not bool(profile.get("showFps", false))
+		persist_profile()
+		_fps_t = 0.0
+		show_toast("FPS COUNTER ON" if profile.showFps else "FPS COUNTER OFF")
 		get_viewport().set_input_as_handled()
 		return
 	if code == KEY_C and not e.echo:
@@ -2548,6 +2599,7 @@ func _process(dt: float) -> void:
 		damage_flash = move_toward(damage_flash, 0.0, dt / 0.12)
 	var tu := Time.get_ticks_usec() if _perf_on else 0
 	ui.tick(dt, damage_flash, low_health and running, shield_visual > 0.0 and running)
+	update_fps_counter(dt)
 	if mode == "online" and running:
 		remote_render()
 	if _perf_on:
@@ -2567,6 +2619,24 @@ func _process(dt: float) -> void:
 				" ".join(parts)])
 			_perf_us.clear()
 			_perf_t = 0.0
+
+
+var _fps_t := 0.0
+
+
+## Refreshes the FPS counter four times a second (colour: lime >= 55, amber >= 30, red below).
+func update_fps_counter(dt: float) -> void:
+	var show := bool(profile.get("showFps", false))
+	ui.fps_label.visible = show
+	if not show:
+		return
+	_fps_t -= dt
+	if _fps_t > 0.0:
+		return
+	_fps_t = 0.25
+	var fps := Engine.get_frames_per_second()
+	ui.fps_label.text = "%d FPS  %.1f MS" % [fps, 1000.0 / maxf(1.0, fps)]
+	ui.fps_label.add_theme_color_override("font_color", Color("#c8ff59") if fps >= 55 else (Color("#ffd166") if fps >= 30 else Color("#ff5c7a")))
 
 
 func pause_game() -> void:
@@ -2666,6 +2736,7 @@ func apply_settings(s: Dictionary) -> void:
 	profile.volume = clampf(s.volume, 0, 100)
 	profile.quality = s.quality
 	profile.fpsLimit = float(s.fpsLimit)
+	profile.showFps = bool(s.get("showFps", false))
 	profile.selectedMap = next_map
 	persist_profile()
 	var changed := selected_map != next_map

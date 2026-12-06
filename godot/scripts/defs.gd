@@ -5,7 +5,7 @@ const PROFILE_KEY := "slopshooter_profile_v1"
 const DEFAULT_PROFILE := {
 	"name": "OPERATOR", "character": "vanguard", "color": "#39dfff", "bodySkin": "standard",
 	"selectedMap": "arena", "sensitivity": 0.00225, "sniperSensitivity": 0.0007,
-	"volume": 20, "quality": "medium", "fpsLimit": 0,
+	"volume": 1, "quality": "medium", "fpsLimit": 0, "showFps": false,
 }
 const MAPS := ["arena", "jungle", "city"]
 const MAP_NAMES := {"arena": "NEON ARENA", "jungle": "JADE JUNGLE", "city": "NIGHT CITY"}

@@ -28,6 +28,7 @@ static func load_profile() -> Dictionary:
 			out[key] = Defs.DEFAULT_PROFILE[key]
 		out[key] = float(out[key])
 	out.volume = clampf(out.volume, 0.0, 100.0)
+	out.showFps = out.showFps == true
 	if not Defs.QUALITIES.has(out.quality):
 		out.quality = Defs.DEFAULT_PROFILE.quality
 	out.name = str(out.name).substr(0, 16)

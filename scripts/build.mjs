@@ -8,6 +8,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:f
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findGodot } from './godot.mjs';
+import { patchWeb } from './patch-web.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const debug = process.argv.includes('--debug');
@@ -24,6 +25,7 @@ rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist, { recursive: true });
 run([debug ? '--export-debug' : '--export-release', 'Web', join(dist, 'index.html')]);
 if (!existsSync(join(dist, 'index.wasm'))) throw new Error('Godot export did not produce dist/index.wasm');
+patchWeb(dist);
 
 // Optional locally downloaded sound effects (see public/Assets/audio/README.md).
 const audioSrc = join(root, 'public', 'Assets', 'audio');
