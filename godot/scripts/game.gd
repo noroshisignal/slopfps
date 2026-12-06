@@ -16,6 +16,10 @@ var cam: Camera3D
 var env: Environment
 var key_light: DirectionalLight3D
 var autotest := false
+# Performance probe: open the web build with ?perf to log frame, draw and per-system timings.
+var _perf_on := false
+var _perf_t := 0.0
+var _perf_us := {}
 var _autotest_t := 0.0
 
 # viewmodel
@@ -116,6 +120,10 @@ var wall_kick_pending := false
 var wall_kicks_remaining := 0
 var wall_kick_cooldown := 0.0
 var wall_kick_fx_timer := 0.0
+var emote_timer := 0.0
+var local_emote_avatar: Actor = null
+const EMOTE_DURATION := 4.8
+const AIR_CONTROL_K := 200.0  # CPMA-style forward-only air control (velocity follows the view)
 var killcam: Dictionary = {}  # {target_id, remaining, last_position, last_look}
 const KNIFE_RANGE := 2.75
 const KNIFE_DAMAGE := 42.0
@@ -171,6 +179,8 @@ func elapsed() -> float:
 # ================================================================ setup
 
 func _ready() -> void:
+	if OS.has_feature("web"):
+		_perf_on = bool(JavaScriptBridge.eval("location.search.indexOf('perf')>=0", true))
 	autotest = OS.get_cmdline_user_args().has("--autotest")
 	profile = ProfileStore.load_profile()
 	selected_map = profile.selectedMap
@@ -233,16 +243,73 @@ func _ready() -> void:
 	built_map = selected_map
 	cam.position = Vector3(0, 1.65, 0)
 	apply_graphics_settings()
+	warm_shaders()
 	if autotest:
 		print("[autotest] starting solo match")
 		on_solo()
+
+
+## The Compatibility renderer compiles each material variant the first time it is drawn,
+## which stalls the frame (muzzle flashes, explosions, pickups...). Draw one tiny copy of
+## every distinct variant in front of the camera for a few frames so the stalls happen
+## behind the menu / at match start instead of mid-fight.
+func warm_shaders() -> void:
+	var seen := {}
+	var mats: Array[Material] = []
+	var stack: Array[Node] = [self]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for c in n.get_children():
+			stack.append(c)
+		var list: Array[Material] = []
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			if mi.mesh:
+				for i in mi.mesh.get_surface_count():
+					var m := mi.get_active_material(i)
+					if m:
+						list.append(m)
+			elif mi.material_override:
+				list.append(mi.material_override)
+		elif n is GeometryInstance3D and (n as GeometryInstance3D).material_override:
+			list.append((n as GeometryInstance3D).material_override)
+		for m in list:
+			var key := _material_key(m)
+			if not seen.has(key):
+				seen[key] = true
+				mats.append(m)
+	var holder := Node3D.new()
+	cam.add_child(holder)
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.02, 0.02)
+	for i in mats.size():
+		var w := MeshInstance3D.new()
+		w.mesh = quad
+		w.material_override = mats[i]
+		w.position = Vector3((i % 24 - 12) * 0.025, -0.35 - int(i / 24) * 0.025, -1.0)
+		holder.add_child(w)
+	for _f in 3:
+		await get_tree().process_frame
+	holder.queue_free()
+
+
+static func _material_key(m: Material) -> String:
+	if m is BaseMaterial3D:
+		var b := m as BaseMaterial3D
+		return "%d|%d|%d|%d|%d|%s|%s|%s|%s|%d|%s|%s" % [b.transparency, b.shading_mode, b.blend_mode, b.cull_mode, b.depth_draw_mode,
+			b.no_depth_test, b.emission_enabled, b.vertex_color_use_as_albedo, b.grow, b.billboard_mode, b.albedo_texture != null, b.fixed_size]
+	return str(m.get_instance_id())
 
 
 func apply_graphics_settings() -> void:
 	sfx.set_master_volume(profile.volume)
 	var q: String = profile.quality
 	var vp := get_viewport()
-	vp.scaling_3d_scale = clampf({"low": 0.72, "medium": 0.88, "high": 1.0, "ultra": 1.2}.get(q, 0.88), 0.5, 1.35)
+	var scale: float = {"low": 0.72, "medium": 0.88, "high": 1.0, "ultra": 1.2}.get(q, 0.88)
+	# The web canvas is sized in device pixels; the original caps its pixel ratio at 1.35,
+	# so on high-DPI screens render the 3D view at (min(dpr * scale, 1.35) / dpr).
+	var dpr := maxf(1.0, DisplayServer.screen_get_scale()) if OS.has_feature("web") else 1.0
+	vp.scaling_3d_scale = clampf(minf(dpr * scale, 1.35) / dpr, 0.35, 1.35)
 	vp.msaa_3d = Viewport.MSAA_DISABLED if q == "low" else Viewport.MSAA_2X
 	key_light.shadow_enabled = q == "ultra"
 	env.tonemap_exposure = 1.05 if q == "low" else (1.28 if q == "ultra" else 1.18)
@@ -487,6 +554,7 @@ func start_game(next_mode: String) -> void:
 	wall_kick_cooldown = 0.0
 	wall_kick_fx_timer = 0.0
 	end_killcam()
+	cancel_dance_emote()
 	jetpack_pending = false
 	jetpack_boost_timer = 0.0
 	jetpack_fx_timer = 0.0
@@ -575,6 +643,7 @@ func start_game(next_mode: String) -> void:
 	ui.ammo_box.visible = true
 	ui.overlay.crosshair_visible = true
 	apply_graphics_settings()
+	warm_shaders()
 	sfx.audio()
 	sfx.start_ambient(active_map)
 	_clock_start = clock_now()
@@ -611,6 +680,7 @@ func exit_to_menu() -> void:
 	running = false
 	match_paused = false
 	end_killcam()
+	cancel_dance_emote()
 	ui.scoreboard_panel.visible = false
 	sfx.stop_ambient()
 	_release_mouse()
@@ -713,6 +783,7 @@ func init_bots() -> void:
 
 
 func clear_actors() -> void:
+	cancel_dance_emote()
 	for b in bots:
 		(b.group as Node).queue_free()
 	bots.clear()
@@ -774,6 +845,40 @@ func perform_wall_kick() -> bool:
 	sfx.wall_kick()
 	show_toast("WALL KICK // %d LEFT" % wall_kicks_remaining)
 	return true
+
+
+func start_dance_emote() -> void:
+	if not running or game_over or p_hp <= 0.0:
+		return
+	if not p_grounded:
+		show_toast("LAND BEFORE EMOTING")
+		return
+	stop_air_brake(true)
+	emote_timer = EMOTE_DURATION
+	p_vel.x = 0.0
+	p_vel.z = 0.0
+	mouse_down = false
+	semi_fired = false
+	set_sniper_aiming(false)
+	if local_emote_avatar == null:
+		local_emote_avatar = Actor.new()
+		add_child(local_emote_avatar)
+		local_emote_avatar.build(Defs.css_to_int(str(profile.get("color", "#39dfff"))), 0xe8fdff, str(profile.get("character", "vanguard")), str(profile.get("bodySkin", "standard")))
+	ui.emote_status.visible = true
+	show_toast("GOBLIN DANCE // MOVE OR FIRE TO CANCEL")
+
+
+func cancel_dance_emote() -> void:
+	if emote_timer <= 0.0 and local_emote_avatar == null:
+		return
+	emote_timer = 0.0
+	if ui and ui.emote_status:
+		ui.emote_status.visible = false
+	if local_emote_avatar:
+		local_emote_avatar.queue_free()
+		local_emote_avatar = null
+	if weapon_g:
+		weapon_g.visible = true
 
 
 ## Third-person look at whoever eliminated the local player.
@@ -974,6 +1079,10 @@ func _key_event(e: InputEventKey) -> void:
 	if code == KEY_C and not e.echo:
 		if pointer_locked:
 			toggle_crouch()
+		return
+	if code == KEY_H and not e.echo:
+		start_dance_emote()
+		get_viewport().set_input_as_handled()
 		return
 	keys[code] = true
 	if code == KEY_SPACE and not e.echo:
@@ -1221,6 +1330,24 @@ func activate_boost(ix: float, iz: float) -> void:
 	show_toast("BOOST")
 
 
+## CPMA PM_Aircontrol: holding only forward bends the horizontal velocity toward the view
+## without changing speed, so W + mouse steers. Strafing (A/D) keeps Source-style gains.
+func _air_control(wish_dir: Vector3, dt: float) -> void:
+	var hv := Vector2(p_vel.x, p_vel.z)
+	var sp := hv.length()
+	if sp < 0.01:
+		return
+	var d := hv / sp
+	var w := Vector2(wish_dir.x, wish_dir.z).normalized()
+	var dot := d.dot(w)
+	if dot <= 0.0:
+		return
+	var k := AIR_CONTROL_K * dot * dot * dt
+	d = (d * sp + w * k).normalized()
+	p_vel.x = d.x * sp
+	p_vel.z = d.y * sp
+
+
 func _clamp_horizontal(limit: float) -> void:
 	var sp := Vector2(p_vel.x, p_vel.z).length()
 	if sp > limit:
@@ -1240,6 +1367,15 @@ func _accelerate(wish_dir: Vector3, wish_speed: float, accel: float, cap: float,
 
 
 func _apply_camera(bob: float) -> void:
+	if emote_timer > 0.0 and local_emote_avatar:
+		local_emote_avatar.position = p_pos
+		local_emote_avatar.rotation = Vector3(0, p_yaw + PI, 0)
+		local_emote_avatar.scale = Vector3(1, 0.68 if p_crouch else 1.0, 1)
+		local_emote_avatar.animate(0.0, elapsed(), true)
+		cam.position = Vector3(p_pos.x + sin(p_yaw) * 4.35, p_pos.y + 2.05, p_pos.z + cos(p_yaw) * 4.35)
+		cam.look_at(p_pos + Vector3(0, 1.12, 0))
+		weapon_g.visible = false
+		return
 	cam.position = Vector3(p_pos.x, p_pos.y + p_eye + bob, p_pos.z)
 	cam.rotation = Vector3(p_pitch + recoil, p_yaw + recoil_yaw, 0)
 
@@ -1327,6 +1463,8 @@ func update_player(dt: float) -> void:
 			_accelerate(wish_dir, wish_speed, GROUND_ACCEL * (0.13 if launched else 1.0), INF, dt)
 	elif wish_dir != Vector3.ZERO:
 		_accelerate(wish_dir, wish_speed, AIR_ACCEL, AIR_WISH_CAP, dt)
+	if iz > 0.0 and absf(ix) < 0.01 and (not p_grounded or boost_glide > 0.0):
+		_air_control(wish_dir, dt)
 	_clamp_horizontal(MAX_HORIZONTAL_SPEED)
 	var speed := Vector2(p_vel.x, p_vel.z).length()
 	last_sprint = shift_down
@@ -1395,7 +1533,7 @@ func update_player(dt: float) -> void:
 	weapon_kick *= exp(-dt * 22.0)
 	var bob := sin(elapsed() * 13.0) * minf(0.014 if crouch else 0.035, speed * 0.002) if speed > 0.6 and p_grounded else 0.0
 	p_eye += ((1.04 if crouch else 1.65) - p_eye) * (1.0 - exp(-18.0 * dt))
-	var target_fov: float = Defs.AIM_FOV[weapon_index] if sniper_aiming else 84.0 + (10.0 * (jetpack_fx_timer / 0.68) if jetpack_fx_timer > 0.0 else 0.0) + (5.0 * (wall_kick_fx_timer / 0.28) if wall_kick_fx_timer > 0.0 else 0.0)
+	var target_fov: float = 78.0 if emote_timer > 0.0 else Defs.AIM_FOV[weapon_index] if sniper_aiming else 84.0 + (10.0 * (jetpack_fx_timer / 0.68) if jetpack_fx_timer > 0.0 else 0.0) + (5.0 * (wall_kick_fx_timer / 0.28) if wall_kick_fx_timer > 0.0 else 0.0)
 	if absf(cam.fov - target_fov) > 0.15:
 		cam.fov = target_fov
 	_apply_camera(bob)
@@ -1928,6 +2066,7 @@ func update_pickups(dt: float) -> void:
 func knife_slash(direction: float = 1.0) -> void:
 	if not running or not knife_mode or p_hp <= 0.0 or knife_action_timer > 0.16:
 		return
+	cancel_dance_emote()
 	knife_action_direction = -1.0 if direction < 0.0 else 1.0
 	knife_action_timer = 0.42
 	sfx.audio()
@@ -2337,17 +2476,36 @@ func simulate(dt: float) -> void:
 		stop_air_brake(true)
 	else:
 		poll_gamepad(dt)
+	if ui_blocked:
+		cancel_dance_emote()
+	if emote_timer > 0.0:
+		var moving := _key(KEY_W) or _key(KEY_A) or _key(KEY_S) or _key(KEY_D) or _key(KEY_SHIFT) or _key(KEY_SPACE) or mouse_down or pad_fire \
+			or pad_move.length() > 0.12 or touch_move.length() > 0.12 or (ui.joy and ui.joy.value.length() > 0.12)
+		if moving or p_hp <= 0.0:
+			cancel_dance_emote()
+		else:
+			emote_timer = maxf(0.0, emote_timer - dt)
+			if emote_timer == 0.0:
+				cancel_dance_emote()
 	if mode == "online" and is_host:
 		update_online_respawns(dt)
+	var t0 := Time.get_ticks_usec() if _perf_on else 0
 	update_player(dt)
+	var t1 := Time.get_ticks_usec() if _perf_on else 0
 	if mode == "solo":
 		update_bots(dt)
+	var t2 := Time.get_ticks_usec() if _perf_on else 0
 	update_reload(dt)
 	if (mouse_down or pad_fire) and ammo > 0 and reload_timer <= 0.0 and p_hp > 0.0:
 		fire()
 	update_effects(dt)
+	var t3 := Time.get_ticks_usec() if _perf_on else 0
 	update_net(dt)
 	update_hud(dt)
+	if _perf_on:
+		var t4 := Time.get_ticks_usec()
+		for pair in [["player", t1 - t0], ["bots", t2 - t1], ["fire_fx", t3 - t2], ["net_hud", t4 - t3]]:
+			_perf_us[pair[0]] = int(_perf_us.get(pair[0], 0)) + pair[1]
 	var ps := Vector2(p_vel.x, p_vel.z).length()
 	if p_hp > 0.0 and p_grounded and ps > 1.25 and not ui_blocked:
 		footstep_clock -= dt
@@ -2388,14 +2546,33 @@ func _process(dt: float) -> void:
 		_damage_flash_hold -= dt
 	else:
 		damage_flash = move_toward(damage_flash, 0.0, dt / 0.12)
+	var tu := Time.get_ticks_usec() if _perf_on else 0
 	ui.tick(dt, damage_flash, low_health and running, shield_visual > 0.0 and running)
 	if mode == "online" and running:
 		remote_render()
+	if _perf_on:
+		_perf_us["ui_tick"] = int(_perf_us.get("ui_tick", 0)) + Time.get_ticks_usec() - tu
+		_perf_t += dt
+		if _perf_t >= 2.0:
+			var parts := []
+			for k in _perf_us:
+				parts.append("%s=%.2fms" % [k, _perf_us[k] / 1000.0 / maxf(1.0, Engine.get_frames_per_second() * _perf_t)])
+			print("[perf] fps=%d draws=%d objects=%d prims=%d proc=%.2fms phys=%.2fms per-frame: %s" % [
+				Engine.get_frames_per_second(),
+				Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
+				Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME),
+				Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME),
+				Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
+				Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0,
+				" ".join(parts)])
+			_perf_us.clear()
+			_perf_t = 0.0
 
 
 func pause_game() -> void:
 	if not running or game_over:
 		return
+	cancel_dance_emote()
 	stop_air_brake(true)
 	clear_crouch_input()
 	match_paused = mode == "solo"
@@ -2708,6 +2885,7 @@ func sync_host_local_row() -> void:
 	row.yaw = p_yaw
 	row.pitch = p_pitch
 	row.crouch = p_crouch
+	row.emote = emote_timer > 0.0
 	row.vx = p_vel.x
 	row.vy = p_vel.y
 	row.vz = p_vel.z
@@ -2773,6 +2951,7 @@ func update_local_authoritative(row: Dictionary) -> void:
 	speed_boost_timer = _num(row.get("speedBoost"))
 	ui.streak.text = str(streak)
 	if old > 0.0 and p_hp <= 0.0:
+		cancel_dance_emote()
 		reset_bhop()
 		clear_crouch_input()
 		low_health = false
@@ -2890,6 +3069,7 @@ func damage_online_player(target_id: String, damage: float, attacker_id: String,
 		target.respawn = 2.6
 		target.streak = 0
 		target.lastAttacker = attacker_id
+		target.emote = false
 		if not attacker.is_empty():
 			attacker.kills = int(_num(attacker.get("kills"))) + 1
 			attacker.score = int(_num(attacker.get("score"))) + 1
@@ -3115,7 +3295,7 @@ func record_player_history(row: Dictionary, at: float = -1.0) -> void:
 	if not samples.is_empty() and at - float(samples[-1].at) < 18.0:
 		return
 	samples.append({"at": at, "x": _num(row.get("x")), "y": _num(row.get("y")), "z": _num(row.get("z")),
-		"yaw": _num(row.get("yaw")), "crouch": bool(row.get("crouch", false))})
+		"yaw": _num(row.get("yaw")), "crouch": bool(row.get("crouch", false)), "emote": bool(row.get("emote", false))})
 	while samples.size() > 2 and at - float(samples[0].at) > 850.0:
 		samples.pop_front()
 	while samples.size() > 48:
@@ -3134,7 +3314,7 @@ func sample_player_history(id: String, at: float, fallback: Dictionary) -> Dicti
 		if at <= float(b.at):
 			var t := clampf((at - float(a.at)) / maxf(1.0, float(b.at) - float(a.at)), 0.0, 1.0)
 			return {"x": lerpf(a.x, b.x, t), "y": lerpf(a.y, b.y, t), "z": lerpf(a.z, b.z, t),
-				"yaw": lerp_angle_js(a.yaw, b.yaw, t), "crouch": a.crouch if t < 0.5 else b.crouch}
+				"yaw": lerp_angle_js(a.yaw, b.yaw, t), "crouch": a.crouch if t < 0.5 else b.crouch, "emote": a.emote if t < 0.5 else b.emote}
 	return samples[-1]
 
 
@@ -3159,6 +3339,7 @@ func get_online_hit_actor(row: Dictionary, pose: Dictionary) -> Actor:
 	var yaw: Variant = pose.get("yaw")
 	actor.rotation = Vector3(0, (float(yaw) if (yaw is float or yaw is int) else _num(row.get("yaw"))) + PI, 0)
 	actor.scale = Vector3(1, 0.68 if bool(pose.get("crouch", false)) else 1.0, 1)
+	actor.animate(Vector2(_num(row.get("vx")), _num(row.get("vz"))).length(), elapsed(), bool(pose.get("emote", false)))
 	return actor
 
 
@@ -3328,7 +3509,7 @@ func remote_render() -> void:
 		if rec.shield_active != shield_active:
 			rec.shield_active = shield_active
 			avatar.set_outline(0x55f2ff if shield_active else 0xff5368, 1.0 if shield_active else 0.94, 0.03 if shield_active else 0.02)
-		avatar.animate(remote_speed, elapsed())
+		avatar.animate(remote_speed, elapsed(), bool(row.get("emote", false)))
 
 
 func net_send_state() -> void:
@@ -3336,7 +3517,7 @@ func net_send_state() -> void:
 		return
 	seq += 1
 	net.send(guest_peer, {"t": "state", "q": seq, "x": p_pos.x, "y": p_pos.y, "z": p_pos.z, "yaw": p_yaw, "pitch": p_pitch, "vx": p_vel.x, "vy": p_vel.y, "vz": p_vel.z,
-		"airBrake": air_brake_active, "crouch": p_crouch, "name": profile.name, "color": profile.color, "character": profile.character, "bodySkin": profile.bodySkin, "ts": Time.get_unix_time_from_system() * 1000.0}, true)
+		"airBrake": air_brake_active, "crouch": p_crouch, "emote": emote_timer > 0.0, "name": profile.name, "color": profile.color, "character": profile.character, "bodySkin": profile.bodySkin, "ts": Time.get_unix_time_from_system() * 1000.0}, true)
 
 
 func apply_world_packet(p: Dictionary) -> void:
@@ -3411,6 +3592,7 @@ func handle_host_packet(entry: Dictionary, p: Dictionary) -> void:
 			row.vy = clampf(_num(p.get("vy")), -35, 35)
 			row.vz = clampf(_num(p.get("vz")), -38, 38)
 			row.airBrake = bool(p.get("airBrake", false))
+			row.emote = p.get("emote") == true
 			row.q = p.q
 			record_player_history(row, now)
 			push_remote_state(row)

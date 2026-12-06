@@ -41,6 +41,8 @@ var player_count: Label
 var player_rows: VBoxContainer
 var feed_box: VBoxContainer
 var scoreboard_panel: PanelContainer
+var emote_status: PanelContainer
+var emote_dancer: Label
 static var _weapon_icons := {}
 
 ## Kill-feed weapon badges (id, label, text colour, background, border, line-art SVG).
@@ -300,7 +302,7 @@ func _build_menu() -> void:
 	controls.columns = 2
 	controls.add_theme_constant_override("h_separation", 8)
 	controls.add_theme_constant_override("v_separation", 8)
-	for pair in [["W A S D", "移動"], ["SHIFT", "視点基準の入力方向へブースト (上を向くと上昇) / 2秒CD"], ["SPACE", "ジャンプ / 空中でもう一度押すと真上にダブルジャンプ (着地で回復)"], ["MOUSE", "照準"], ["左クリック", "射撃 / ナイフは左スラッシュ"], ["R", "リロード"], ["1 KNIFE / 2-5 GUNS", "武器切替"], ["C", "しゃがみ切替"], ["Q", "シールド"], ["F", "ショックウェーブ / 3秒CD"], ["E", "空中停止 / 長押し最大2秒"], ["右クリック", "ADS / ナイフは右スラッシュ"], ["F1", "設定 / ESC 一時停止"]]:
+	for pair in [["W A S D", "移動"], ["SHIFT", "視点基準の入力方向へブースト (上を向くと上昇) / 2秒CD"], ["SPACE", "ジャンプ / 空中でもう一度押すと真上にダブルジャンプ (着地で回復)"], ["MOUSE", "照準"], ["左クリック", "射撃 / ナイフは左スラッシュ"], ["R", "リロード"], ["1 KNIFE / 2-5 GUNS", "武器切替"], ["C", "しゃがみ切替"], ["Q", "シールド"], ["F", "ショックウェーブ / 3秒CD"], ["E", "空中停止 / 長押し最大2秒"], ["右クリック", "ADS / ナイフは右スラッシュ"], ["F1", "設定 / ESC 一時停止"], ["H", "変なダンスエモート"]]:
 		var cell := panel(sb(Color(1, 1, 1, 0.024), Color(1, 1, 1, 0.05), 1, Vector4(9, 6, 9, 6)))
 		cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var row := hbox(5)
@@ -627,6 +629,24 @@ func _build_hud() -> void:
 	_place(sc, Control.PRESET_TOP_LEFT, Vector2(18, 104))
 	scoreboard_panel = sc
 	sc.visible = false  # shown only while Tab is held
+	# Emote status chip (bottom centre)
+	var es := sb(Color(0.07, 0.035, 0.12, 0.94), Color(210 / 255.0, 110 / 255.0, 1.0, 0.7), 1, Vector4(16, 9, 16, 9))
+	es.shadow_color = Color(178 / 255.0, 75 / 255.0, 1.0, 0.25)
+	es.shadow_size = 12
+	emote_status = panel(es)
+	var eh := hbox(12)
+	emote_dancer = lbl("乁( ･ω･ )ㄏ", 24, Color("#f1c5ff"), 900)
+	emote_dancer.add_theme_color_override("font_shadow_color", Color("#bf65ff"))
+	emote_dancer.add_theme_constant_override("shadow_outline_size", 8)
+	eh.add_child(emote_dancer)
+	var ev := vbox(4)
+	ev.add_child(lbl("GOBLIN DANCE", 10, Color("#f3d9ff"), 800, true))
+	ev.add_child(lbl("MOVE OR FIRE TO CANCEL", 8, Color("#b8a0c9"), 600))
+	eh.add_child(ev)
+	emote_status.add_child(eh)
+	emote_status.visible = false
+	hud.add_child(emote_status)
+	_pin(emote_status, Control.PRESET_CENTER_BOTTOM, Vector2(0, -142))
 	# Kill feed
 	feed_box = vbox(6)
 	feed_box.alignment = BoxContainer.ALIGNMENT_BEGIN

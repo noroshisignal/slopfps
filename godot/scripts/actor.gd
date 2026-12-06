@@ -153,7 +153,29 @@ func set_outline(color: int, opacity: float, grow: float) -> void:
 		outline_mat.grow_amount = grow
 
 
-func animate(speed: float, time: float) -> void:
+func animate(speed: float, time: float, emote: bool = false) -> void:
+	if emote:
+		# Goblin dance emote: rifle hidden, bouncing torso, flailing raised arms.
+		var ph := time * 11.5
+		rifle.visible = false
+		left_leg.rotation.x = sin(ph * 1.35 + PI) * 1.02
+		right_leg.rotation.x = sin(ph * 1.35) * 1.02
+		left_leg.rotation.z = -0.12 + sin(ph * 0.68) * 0.16
+		right_leg.rotation.z = 0.12 - sin(ph * 0.68) * 0.16
+		left_arm.rotation.x = -2.05 + sin(ph * 1.7) * 0.48
+		right_arm.rotation.x = -2.05 + cos(ph * 1.7) * 0.48
+		left_arm.rotation.z = -1.05 + sin(ph * 1.1) * 0.5
+		right_arm.rotation.z = 1.05 - cos(ph * 1.1) * 0.5
+		torso.position.y = 1.08 + absf(sin(ph * 1.35)) * 0.13
+		torso.rotation = Vector3(sin(ph * 0.7) * 0.16, sin(ph * 0.9) * 0.38, sin(ph * 1.8) * 0.16)
+		head_rig.rotation = Vector3(sin(ph * 1.6) * 0.12, cos(ph * 0.9) * 0.18, sin(ph * 1.3) * 0.13)
+		return
+	rifle.visible = true
+	left_leg.rotation.z = 0.0
+	right_leg.rotation.z = 0.0
+	torso.rotation.y = 0.0
+	head_rig.rotation.y = 0.0
+	head_rig.rotation.z = 0.0
 	var blend := clampf(speed / 4.5, 0.0, 1.0)
 	var phase := time * (6.0 + minf(speed, 12.0) * 0.45)
 	var swing := sin(phase) * 0.62 * blend
